@@ -84,7 +84,7 @@ static const FilterSpec kFilters[] = {
     {"sobel",   FILTER_SOBEL,               1, 0},
     {"gauss",   FILTER_GAUSSIAN,            1, 0},
     {"sharpen", FILTER_SHARPEN,             1, 0},
-    {"bc",      FILTER_BRIGHTNESS_CONTRAST, 1, 0}
+    {"bc",      FILTER_BRIGHTNESS_CONTRAST, 1, 1}
 };
 
 static uint8_t *read_raw_file(const char *path, size_t *len_out) {
@@ -397,7 +397,7 @@ int main(int argc, char **argv) {
     const int brightness = 20;
     const int contrast_pct = 150;
 
-    printf("=== SIMD Image Filter Engine: Phase 3 Scalar ASM Test Runner ===\n");
+    printf("=== SIMD Image Filter Engine: Phase 4 Simple-SIMD Test Runner ===\n");
 
     for (size_t i = 0; i < num_cases; i++) {
         const TestCase *tc = &kTestCases[i];
@@ -475,10 +475,39 @@ int main(int argc, char **argv) {
     }
 
     if (only_filter == NULL) {
+        /* Test all BC SSE2 paths across every test image (including odd widths) */
+        const int bc_params[][2] = {
+            {  20, 100}, /* paddusb path */
+            { -35, 100}, /* psubusb path */
+            { -40,  60}, /* contrast < 100 + negative brightness */
+            {   0, 100}  /* identity */
+        };
+        printf("[TEST] bc_simd_all_modes (paddusb/psubusb/contrast/odd-tails)... ");
+        int bc_fail = 0;
+        for (size_t i = 0; i < num_cases; i++) {
+            PGMImage *src = pgm_load(kTestCases[i].input_path);
+            if (!src) {
+                bc_fail++;
+                continue;
+            }
+            for (size_t p = 0; p < sizeof(bc_params) / sizeof(bc_params[0]); p++) {
+                bc_fail += compare_asm_to_c_reference(&kFilters[4], src,
+                                                      bc_params[p][0], bc_params[p][1],
+                                                      1, 1);
+            }
+            pgm_free(src);
+        }
+        if (bc_fail == 0) {
+            printf("PASS\n");
+        } else {
+            printf("FAIL (%d check(s))\n", bc_fail);
+            failures++;
+        }
+
         failures += test_c_reference_unit_cases();
         failures += test_pgm_parser_edge_cases();
-        printf("Note: All 5 scalar ASM filters verified byte-for-byte vs C reference.\n");
-        printf("      SIMD kernels for sobel/gauss/sharpen/bc are scheduled for Phase 4.\n");
+        printf("Note: All 5 scalar ASM filters + invert/bc SIMD verified byte-for-byte vs C ref.\n");
+        printf("      SIMD kernels for sobel/gauss/sharpen (3x3 convolutions) are next.\n");
     }
 
     printf("=== Summary: %zu/%zu image suites %s ===\n",
