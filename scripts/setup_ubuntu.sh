@@ -3,7 +3,7 @@
 set -euo pipefail
 
 sudo apt-get update
-sudo apt-get install -y nasm gcc make gdb imagemagick
+sudo apt-get install -y build-essential nasm gcc make gdb imagemagick
 
 echo "=== Toolchain Versions ==="
 nasm -v
