@@ -1,6 +1,7 @@
 #include "bench.h"
 #include "filters.h"
 #include "pgm.h"
+#include "ref_filters.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,6 +70,20 @@ static const TestCase kTestCases[] = {
         "tests/ref/tiny_3x3_invert.pgm",
         3, 3
     }
+};
+
+typedef struct {
+    const char *name;
+    FilterType type;
+    int asm_implemented; /* 1 = strictly fail on mismatch; 0 = stub in current phase */
+} FilterSpec;
+
+static const FilterSpec kFilters[] = {
+    {"invert",  FILTER_INVERT,              1},
+    {"sobel",   FILTER_SOBEL,               0},
+    {"gauss",   FILTER_GAUSSIAN,            0},
+    {"sharpen", FILTER_SHARPEN,             0},
+    {"bc",      FILTER_BRIGHTNESS_CONTRAST, 0}
 };
 
 static uint8_t *read_raw_file(const char *path, size_t *len_out) {
@@ -150,12 +165,134 @@ static int write_raw_bytes(const char *path, const void *data, size_t len) {
     return 0;
 }
 
+static void run_c_reference(FilterType filter, const uint8_t *src, uint8_t *dst,
+                            int w, int h, int brightness, int contrast_pct) {
+    switch (filter) {
+        case FILTER_INVERT:              ref_invert(src, dst, w, h); break;
+        case FILTER_SOBEL:               ref_sobel(src, dst, w, h); break;
+        case FILTER_GAUSSIAN:            ref_gauss(src, dst, w, h); break;
+        case FILTER_SHARPEN:             ref_sharpen(src, dst, w, h); break;
+        case FILTER_BRIGHTNESS_CONTRAST: ref_bc(src, dst, w, h, brightness, contrast_pct); break;
+    }
+}
+
+static void run_asm_filter(FilterType filter, ExecMode mode,
+                           const uint8_t *src, uint8_t *dst,
+                           int w, int h, int brightness, int contrast_pct) {
+    switch (filter) {
+        case FILTER_INVERT:
+            if (mode == EXEC_SIMD) invert_simd(src, dst, w, h);
+            else                   invert_scalar(src, dst, w, h);
+            break;
+        case FILTER_SOBEL:
+            if (mode == EXEC_SIMD) sobel_simd(src, dst, w, h);
+            else                   sobel_scalar(src, dst, w, h);
+            break;
+        case FILTER_GAUSSIAN:
+            if (mode == EXEC_SIMD) gaussian_simd(src, dst, w, h);
+            else                   gaussian_scalar(src, dst, w, h);
+            break;
+        case FILTER_SHARPEN:
+            if (mode == EXEC_SIMD) sharpen_simd(src, dst, w, h);
+            else                   sharpen_scalar(src, dst, w, h);
+            break;
+        case FILTER_BRIGHTNESS_CONTRAST:
+            if (mode == EXEC_SIMD) brightness_contrast_simd(src, dst, w, h, brightness, contrast_pct);
+            else                   brightness_contrast_scalar(src, dst, w, h, brightness, contrast_pct);
+            break;
+    }
+}
+
+static int compare_asm_to_c_reference(const FilterSpec *spec, const PGMImage *src,
+                                      int brightness, int contrast_pct,
+                                      int strict) {
+    PGMImage *dst_ref = pgm_create(src->width, src->height, src->maxval);
+    PGMImage *dst_scalar = pgm_create(src->width, src->height, src->maxval);
+    PGMImage *dst_simd = pgm_create(src->width, src->height, src->maxval);
+    if (!dst_ref || !dst_scalar || !dst_simd) {
+        pgm_free(dst_ref);
+        pgm_free(dst_scalar);
+        pgm_free(dst_simd);
+        return 1;
+    }
+
+    run_c_reference(spec->type, src->data, dst_ref->data,
+                    src->width, src->height, brightness, contrast_pct);
+    run_asm_filter(spec->type, EXEC_SCALAR, src->data, dst_scalar->data,
+                   src->width, src->height, brightness, contrast_pct);
+    run_asm_filter(spec->type, EXEC_SIMD, src->data, dst_simd->data,
+                   src->width, src->height, brightness, contrast_pct);
+
+    int fail = 0;
+    if (strict) {
+        char label_s[64], label_v[64];
+        snprintf(label_s, sizeof(label_s), "%s_scalar_vs_ref", spec->name);
+        snprintf(label_v, sizeof(label_v), "%s_simd_vs_ref", spec->name);
+        fail += verify_exact(label_s, dst_scalar, dst_ref);
+        fail += verify_exact(label_v, dst_simd, dst_ref);
+    }
+
+    pgm_free(dst_ref);
+    pgm_free(dst_scalar);
+    pgm_free(dst_simd);
+    return fail;
+}
+
+static int test_c_reference_unit_cases(void) {
+    int fail = 0;
+    printf("[TEST] c_reference_ground_truth (all 5 filters)... ");
+
+    const uint8_t img3x3[9] = {
+        10,  80, 200,
+        40, 150, 220,
+         0, 128, 255
+    };
+    uint8_t out[9];
+
+    /* 1. ref_invert */
+    ref_invert(img3x3, out, 3, 3);
+    const uint8_t exp_inv[9] = {245, 175, 55, 215, 105, 35, 255, 127, 0};
+    if (memcmp(out, exp_inv, 9) != 0) fail++;
+
+    /* 2. ref_sobel: zero border, center gx=805, gy=141 -> |gx|+|gy|=946 -> clamp 255 */
+    ref_sobel(img3x3, out, 3, 3);
+    const uint8_t exp_sob[9] = {0, 0, 0, 0, 255, 0, 0, 0, 0};
+    if (memcmp(out, exp_sob, 9) != 0) fail++;
+
+    /* 3. ref_gauss: copy border, center sum=(10+160+200+80+600+440+0+256+255)=2001 -> 2001>>4=125 */
+    ref_gauss(img3x3, out, 3, 3);
+    const uint8_t exp_gau[9] = {10, 80, 200, 40, 125, 220, 0, 128, 255};
+    if (memcmp(out, exp_gau, 9) != 0) fail++;
+
+    /* 4. ref_sharpen: copy border, center=5*150 - 80 - 40 - 220 - 128 = 282 -> clamp 255 */
+    ref_sharpen(img3x3, out, 3, 3);
+    const uint8_t exp_shp[9] = {10, 80, 200, 40, 255, 220, 0, 128, 255};
+    if (memcmp(out, exp_shp, 9) != 0) fail++;
+
+    /* 5. ref_bc: brightness=+20, contrast=150% -> ((p-128)*150)/100 + 128 + 20 */
+    ref_bc(img3x3, out, 3, 3, 20, 150);
+    const uint8_t exp_bc[9] = {0, 76, 255, 16, 181, 255, 0, 148, 255};
+    if (memcmp(out, exp_bc, 9) != 0) fail++;
+
+    /* 1x1 border handling check */
+    uint8_t p1 = 77, o1 = 0;
+    ref_sobel(&p1, &o1, 1, 1);  if (o1 != 0) fail++;
+    ref_gauss(&p1, &o1, 1, 1);  if (o1 != 77) fail++;
+    ref_sharpen(&p1, &o1, 1, 1); if (o1 != 77) fail++;
+
+    if (fail == 0) {
+        printf("PASS\n");
+    } else {
+        printf("FAIL (%d assertion(s))\n", fail);
+    }
+    return fail;
+}
+
 static int test_pgm_parser_edge_cases(void) {
     int failures = 0;
     const char *tmp_path = "output/_test_header.pgm";
 
     printf("[TEST] pgm_header_comments & tricky pixels... ");
-    /* Header with multiple # comments and raster starting with '#', '\n', ' ', 0, 255 */
     const uint8_t valid_hdr[] =
         "P5\n# comment line 1\n# comment line 2\n5 # inline width comment\n"
         "1\n# before maxval\n255\n#\n \x00\xff";
@@ -175,18 +312,15 @@ static int test_pgm_parser_edge_cases(void) {
     pgm_free(img);
     remove(tmp_path);
 
-    /* Negative validation cases: errors must be rejected cleanly (return NULL) */
     printf("[TEST] pgm_invalid_inputs (P2, maxval!=255, truncated)... ");
     const char *bad_cases[] = {
-        "P2\n2 2\n255\n0 1 2 3\n",            /* ASCII PGM instead of P5 */
-        "P5\n2 2\n128\n\x00\x01\x02\x03",     /* maxval != 255 */
-        "P5\n2 2\n65535\n\x00\x01\x02\x03",   /* 16-bit maxval != 255 */
-        "P5\n0 2\n255\n",                     /* zero width */
-        "P5\n2 2\n255\n\x00\x01"              /* truncated pixel payload */
+        "P2\n2 2\n255\n0 1 2 3\n",
+        "P5\n2 2\n128\n\x00\x01\x02\x03",
+        "P5\n2 2\n65535\n\x00\x01\x02\x03",
+        "P5\n0 2\n255\n",
+        "P5\n2 2\n255\n\x00\x01"
     };
-    const size_t bad_lens[] = {
-        21, 15, 17, 11, 13
-    };
+    const size_t bad_lens[] = {21, 15, 17, 11, 13};
     int bad_fail = 0;
     for (size_t i = 0; i < sizeof(bad_cases) / sizeof(bad_cases[0]); i++) {
         if (write_raw_bytes(tmp_path, bad_cases[i], bad_lens[i]) != 0) {
@@ -229,11 +363,27 @@ static int test_pgm_parser_edge_cases(void) {
     return failures;
 }
 
-int main(void) {
-    const size_t num_cases = sizeof(kTestCases) / sizeof(kTestCases[0]);
-    int failures = 0;
+int main(int argc, char **argv) {
+    const char *only_filter = NULL;
+    for (int i = 1; i < argc; i++) {
+        if ((strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "--filter") == 0) && i + 1 < argc) {
+            only_filter = argv[++i];
+        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            printf("Usage: %s [--filter invert|sobel|gauss|sharpen|bc|all]\n", argv[0]);
+            return 0;
+        } else {
+            fprintf(stderr, "Unknown argument: %s\n", argv[i]);
+            return 1;
+        }
+    }
 
-    printf("=== SIMD Image Filter Engine: Phase 0/1 Test Runner ===\n");
+    const size_t num_cases = sizeof(kTestCases) / sizeof(kTestCases[0]);
+    const size_t num_filters = sizeof(kFilters) / sizeof(kFilters[0]);
+    int failures = 0;
+    const int brightness = 20;
+    const int contrast_pct = 150;
+
+    printf("=== SIMD Image Filter Engine: Phase 0/1/2 Test Runner ===\n");
 
     for (size_t i = 0; i < num_cases; i++) {
         const TestCase *tc = &kTestCases[i];
@@ -257,11 +407,11 @@ int main(void) {
             continue;
         }
 
+        int case_fail = 0;
+
         /* 1. Phase 1 Checkpoint: Load and write back byte-identical */
         const char *tmp_path = "output/_test_roundtrip.pgm";
         PGMImage *reloaded = NULL;
-        int case_fail = 0;
-
         if (pgm_save(tmp_path, src) != 0 || (reloaded = pgm_load(tmp_path)) == NULL) {
             fprintf(stderr, "  [FAIL] PGM round-trip I/O failed\n");
             case_fail++;
@@ -272,39 +422,30 @@ int main(void) {
         pgm_free(reloaded);
         remove(tmp_path);
 
-        /* 2. Scalar vs Reference & SIMD vs Reference for invert */
-        PGMImage *dst_scalar = pgm_create(src->width, src->height, src->maxval);
-        PGMImage *dst_simd = pgm_create(src->width, src->height, src->maxval);
-        if (!dst_scalar || !dst_simd) {
-            fprintf(stderr, "  [FAIL] allocation failure\n");
+        /* 2. Check invert reference PGM matches ref_invert() byte-for-byte */
+        PGMImage *c_inv = pgm_create(src->width, src->height, src->maxval);
+        if (!c_inv) {
             case_fail++;
         } else {
-            invert_scalar(src->data, dst_scalar->data, src->width, src->height);
-            invert_simd(src->data, dst_simd->data, src->width, src->height);
-            case_fail += verify_exact("invert_scalar", dst_scalar, ref);
-            case_fail += verify_exact("invert_simd", dst_simd, ref);
+            ref_invert(src->data, c_inv->data, src->width, src->height);
+            case_fail += verify_exact("ref_invert_vs_disk", c_inv, ref);
+            pgm_free(c_inv);
+        }
 
-            /* 3. Smoke link check for upcoming filters (passthrough stubs) */
-            PGMImage *dst_stub = pgm_create(src->width, src->height, src->maxval);
-            if (!dst_stub) {
-                case_fail++;
+        /* 3. Compare ASM scalar & SIMD against C reference byte-for-byte */
+        for (size_t f = 0; f < num_filters; f++) {
+            const FilterSpec *fs = &kFilters[f];
+            if (only_filter != NULL) {
+                if (strcmp(only_filter, "all") != 0 && strcmp(only_filter, fs->name) != 0) {
+                    continue;
+                }
+                case_fail += compare_asm_to_c_reference(fs, src, brightness, contrast_pct, 1);
             } else {
-                sobel_scalar(src->data, dst_stub->data, src->width, src->height);
-                sobel_simd(src->data, dst_stub->data, src->width, src->height);
-                gaussian_scalar(src->data, dst_stub->data, src->width, src->height);
-                gaussian_simd(src->data, dst_stub->data, src->width, src->height);
-                sharpen_scalar(src->data, dst_stub->data, src->width, src->height);
-                sharpen_simd(src->data, dst_stub->data, src->width, src->height);
-                brightness_contrast_scalar(src->data, dst_stub->data,
-                                           src->width, src->height, 0, 100);
-                brightness_contrast_simd(src->data, dst_stub->data,
-                                         src->width, src->height, 0, 100);
-                pgm_free(dst_stub);
+                case_fail += compare_asm_to_c_reference(fs, src, brightness, contrast_pct,
+                                                        fs->asm_implemented);
             }
         }
 
-        pgm_free(dst_scalar);
-        pgm_free(dst_simd);
         pgm_free(src);
         pgm_free(ref);
 
@@ -316,9 +457,15 @@ int main(void) {
         }
     }
 
-    failures += test_pgm_parser_edge_cases();
+    if (only_filter == NULL) {
+        failures += test_c_reference_unit_cases();
+        failures += test_pgm_parser_edge_cases();
+        printf("Note: ASM filters marked stub (sobel, gauss, sharpen, bc) are linked as\n");
+        printf("      passthroughs; run './test_runner --filter <name>' to enforce them.\n");
+    }
 
-    printf("=== Summary: %zu/%zu image suites + parser/timing checks %s ===\n",
-           num_cases, num_cases, (failures == 0) ? "PASSED" : "FAILED");
+    printf("=== Summary: %zu/%zu image suites %s ===\n",
+           num_cases - (size_t)(failures > (int)num_cases ? (int)num_cases : failures),
+           num_cases, (failures == 0) ? "PASSED" : "FAILED");
     return (failures == 0) ? 0 : 1;
 }

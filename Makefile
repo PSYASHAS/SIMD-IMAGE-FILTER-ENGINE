@@ -29,7 +29,7 @@ BUILD_DIR := build
 TARGET    := simd_filter$(EXE_EXT)
 TEST_BIN  := test_runner$(EXE_EXT)
 
-C_LIB_SRCS := src/pgm.c src/bench.c
+C_LIB_SRCS := src/pgm.c src/bench.c src/ref_filters.c
 ASM_SRCS   := $(wildcard src/*.asm)
 
 C_LIB_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(C_LIB_SRCS))

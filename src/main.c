@@ -1,6 +1,7 @@
 #include "bench.h"
 #include "filters.h"
 #include "pgm.h"
+#include "ref_filters.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,12 +41,33 @@ static void print_menu(void) {
 static void print_usage(const char *prog) {
     printf("Usage:\n");
     printf("  %s                          Interactive menu mode\n", prog);
-    printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [-m scalar|simd|both] [-n iters]\n", prog);
+    printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [-m scalar|simd|both|ref] [-n iters]\n", prog);
     printf("  %s --copy -i <in.pgm> -o <out.pgm>   Byte-identical PGM round-trip copy\n", prog);
 }
 
+static void run_ref_filter(FilterType filter, const PGMImage *src, PGMImage *dst,
+                           int brightness, int contrast_pct) {
+    switch (filter) {
+        case FILTER_INVERT:
+            ref_invert(src->data, dst->data, src->width, src->height);
+            break;
+        case FILTER_SOBEL:
+            ref_sobel(src->data, dst->data, src->width, src->height);
+            break;
+        case FILTER_GAUSSIAN:
+            ref_gauss(src->data, dst->data, src->width, src->height);
+            break;
+        case FILTER_SHARPEN:
+            ref_sharpen(src->data, dst->data, src->width, src->height);
+            break;
+        case FILTER_BRIGHTNESS_CONTRAST:
+            ref_bc(src->data, dst->data, src->width, src->height, brightness, contrast_pct);
+            break;
+    }
+}
+
 static int run_once(const char *input_path, const char *output_path,
-                    FilterType filter, ExecMode mode, int compare_both,
+                    FilterType filter, ExecMode mode, int compare_both, int ref_only,
                     int brightness, int contrast_pct, int iters) {
     PGMImage *src = pgm_load(input_path);
     if (!src) {
@@ -62,7 +84,13 @@ static int run_once(const char *input_path, const char *output_path,
     printf("Filter: %s\n", filter_name(filter));
     printf("Input: %s (%d x %d)\n", input_path, src->width, src->height);
 
-    if (compare_both) {
+    if (ref_only) {
+        uint64_t t0 = bench_now_ns();
+        run_ref_filter(filter, src, dst, brightness, contrast_pct);
+        uint64_t t1 = bench_now_ns();
+        printf("Mode: C Reference\n");
+        printf("Execution time: %.4f ms\n", (double)(t1 - t0) / 1e6);
+    } else if (compare_both) {
         bench_compare_filter(filter, src, brightness, contrast_pct, iters);
         bench_run_filter(filter, EXEC_SIMD, src, dst, brightness, contrast_pct, 1);
     } else {
@@ -151,7 +179,7 @@ int main(int argc, char **argv) {
         int brightness = 20;
         int contrast_pct = 120;
         return run_once(input_path, default_output_path(filter), filter,
-                        EXEC_SIMD, 1, brightness, contrast_pct, 10);
+                        EXEC_SIMD, 1, 0, brightness, contrast_pct, 10);
     }
 
     const char *input_path = NULL;
@@ -159,6 +187,7 @@ int main(int argc, char **argv) {
     int filter_id = 1;
     ExecMode mode = EXEC_SIMD;
     int compare_both = 0;
+    int ref_only = 0;
     int copy_only = 0;
     int iters = 10;
     int brightness = 20;
@@ -187,11 +216,17 @@ int main(int argc, char **argv) {
             if (strcmp(m, "scalar") == 0) {
                 mode = EXEC_SCALAR;
                 compare_both = 0;
+                ref_only = 0;
             } else if (strcmp(m, "simd") == 0) {
                 mode = EXEC_SIMD;
                 compare_both = 0;
+                ref_only = 0;
             } else if (strcmp(m, "both") == 0) {
                 compare_both = 1;
+                ref_only = 0;
+            } else if (strcmp(m, "ref") == 0) {
+                ref_only = 1;
+                compare_both = 0;
             } else {
                 fprintf(stderr, "Unknown mode '%s'\n", m);
                 return 1;
@@ -224,6 +259,6 @@ int main(int argc, char **argv) {
         output_path = default_output_path(filter);
     }
 
-    return run_once(input_path, output_path, filter, mode, compare_both,
+    return run_once(input_path, output_path, filter, mode, compare_both, ref_only,
                     brightness, contrast_pct, iters);
 }
