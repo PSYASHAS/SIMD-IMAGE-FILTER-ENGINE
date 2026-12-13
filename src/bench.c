@@ -1,0 +1,135 @@
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 199309L
+#endif
+
+#include "bench.h"
+
+#include <stdio.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+uint64_t bench_now_ns(void) {
+    static LARGE_INTEGER freq = {0};
+    LARGE_INTEGER counter;
+    if (freq.QuadPart == 0) {
+        QueryPerformanceFrequency(&freq);
+    }
+    QueryPerformanceCounter(&counter);
+    return (uint64_t)((counter.QuadPart * 1000000000ULL) / (uint64_t)freq.QuadPart);
+}
+#else
+#include <time.h>
+
+uint64_t bench_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+#endif
+
+static void dispatch_filter(FilterType filter, ExecMode mode,
+                            const uint8_t *src, uint8_t *dst,
+                            int width, int height,
+                            int brightness, int contrast_pct) {
+    switch (filter) {
+        case FILTER_INVERT:
+            if (mode == EXEC_SIMD) {
+                invert_simd(src, dst, width, height);
+            } else {
+                invert_scalar(src, dst, width, height);
+            }
+            break;
+        case FILTER_SOBEL:
+            if (mode == EXEC_SIMD) {
+                sobel_simd(src, dst, width, height);
+            } else {
+                sobel_scalar(src, dst, width, height);
+            }
+            break;
+        case FILTER_GAUSSIAN:
+            if (mode == EXEC_SIMD) {
+                gaussian_simd(src, dst, width, height);
+            } else {
+                gaussian_scalar(src, dst, width, height);
+            }
+            break;
+        case FILTER_SHARPEN:
+            if (mode == EXEC_SIMD) {
+                sharpen_simd(src, dst, width, height);
+            } else {
+                sharpen_scalar(src, dst, width, height);
+            }
+            break;
+        case FILTER_BRIGHTNESS_CONTRAST:
+            if (mode == EXEC_SIMD) {
+                brightness_contrast_simd(src, dst, width, height, brightness, contrast_pct);
+            } else {
+                brightness_contrast_scalar(src, dst, width, height, brightness, contrast_pct);
+            }
+            break;
+    }
+}
+
+BenchResult bench_run_filter(FilterType filter, ExecMode mode,
+                             const PGMImage *src, PGMImage *dst,
+                             int brightness, int contrast_pct,
+                             int iterations) {
+    BenchResult res = {0.0, 0.0};
+    if (!src || !dst || !src->data || !dst->data || iterations <= 0) {
+        return res;
+    }
+
+    uint64_t start = bench_now_ns();
+    for (int i = 0; i < iterations; i++) {
+        dispatch_filter(filter, mode, src->data, dst->data,
+                        src->width, src->height, brightness, contrast_pct);
+    }
+    uint64_t end = bench_now_ns();
+
+    double total_ns = (double)(end - start);
+    double avg_ms = (total_ns / (double)iterations) / 1e6;
+    double pixels = (double)src->width * (double)src->height;
+    double avg_sec = avg_ms / 1000.0;
+
+    res.elapsed_ms = avg_ms;
+    res.megapixels_per_sec = (avg_sec > 0.0) ? (pixels / 1e6) / avg_sec : 0.0;
+    return res;
+}
+
+void bench_compare_filter(FilterType filter,
+                          const PGMImage *src,
+                          int brightness, int contrast_pct,
+                          int iterations) {
+    if (!src || iterations <= 0) {
+        return;
+    }
+    PGMImage *dst_scalar = pgm_create(src->width, src->height, src->maxval);
+    PGMImage *dst_simd = pgm_create(src->width, src->height, src->maxval);
+    if (!dst_scalar || !dst_simd) {
+        pgm_free(dst_scalar);
+        pgm_free(dst_simd);
+        return;
+    }
+
+    BenchResult s_res = bench_run_filter(filter, EXEC_SCALAR, src, dst_scalar,
+                                         brightness, contrast_pct, iterations);
+    BenchResult v_res = bench_run_filter(filter, EXEC_SIMD, src, dst_simd,
+                                         brightness, contrast_pct, iterations);
+
+    int max_diff = 0;
+    size_t mismatches = 0;
+    pgm_diff(dst_scalar, dst_simd, &max_diff, &mismatches);
+
+    double speedup = (v_res.elapsed_ms > 0.0) ? (s_res.elapsed_ms / v_res.elapsed_ms) : 0.0;
+
+    printf("Benchmark (%dx%d, %d iters):\n", src->width, src->height, iterations);
+    printf("  Scalar : %.4f ms (%.2f MP/s)\n", s_res.elapsed_ms, s_res.megapixels_per_sec);
+    printf("  SIMD   : %.4f ms (%.2f MP/s)\n", v_res.elapsed_ms, v_res.megapixels_per_sec);
+    printf("  Speedup: %.2fx | Diff: max=%d, mismatches=%zu\n",
+           speedup, max_diff, mismatches);
+
+    pgm_free(dst_scalar);
+    pgm_free(dst_simd);
+}

@@ -1,0 +1,21 @@
+# Build artifacts
+build/
+bin/
+*.o
+*.obj
+*.exe
+*.out
+simd_filter
+test_runner
+
+# Generated runtime outputs
+output/*.pgm
+!output/.gitkeep
+
+# Debugger / editor / OS files
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
