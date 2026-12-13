@@ -19,7 +19,8 @@ typedef struct {
 uint64_t bench_now_ns(void);
 
 /**
- * Benchmark a single filter execution (or averaged over `iterations` runs).
+ * Benchmark a single filter execution (averaged over `iterations` runs,
+ * after a warmup iteration when iterations > 1).
  */
 BenchResult bench_run_filter(FilterType filter, ExecMode mode,
                              const PGMImage *src, PGMImage *dst,
@@ -33,6 +34,13 @@ void bench_compare_filter(FilterType filter,
                           const PGMImage *src,
                           int brightness, int contrast_pct,
                           int iterations);
+
+/**
+ * Run and print a summary benchmark table across all 5 filters.
+ */
+void bench_all_filters(const PGMImage *src,
+                       int brightness, int contrast_pct,
+                       int iterations);
 
 #ifdef __cplusplus
 }

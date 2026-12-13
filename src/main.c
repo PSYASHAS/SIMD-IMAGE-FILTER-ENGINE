@@ -3,6 +3,8 @@
 #include "pgm.h"
 #include "ref_filters.h"
 
+#include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +31,31 @@ static const char *default_output_path(FilterType f) {
     }
 }
 
+static int parse_int_strict(const char *s, int min_v, int max_v, int *out_v) {
+    if (!s || s[0] == '\0') {
+        return -1;
+    }
+    char *end = NULL;
+    errno = 0;
+    long val = strtol(s, &end, 10);
+    if (errno != 0 || end == s || *end != '\0' || val < min_v || val > max_v) {
+        return -1;
+    }
+    *out_v = (int)val;
+    return 0;
+}
+
+static void read_line_trimmed(char *buf, size_t size) {
+    if (!fgets(buf, (int)size, stdin)) {
+        buf[0] = '\0';
+        return;
+    }
+    size_t len = strlen(buf);
+    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
+        buf[--len] = '\0';
+    }
+}
+
 static void print_menu(void) {
     printf("SIMD IMAGE FILTER ENGINE\n");
     printf("1. Inversion\n");
@@ -36,13 +63,15 @@ static void print_menu(void) {
     printf("3. Gaussian Smoothing\n");
     printf("4. Sharpening\n");
     printf("5. Brightness / Contrast\n");
+    printf("6. Benchmark All Filters\n");
 }
 
 static void print_usage(const char *prog) {
     printf("Usage:\n");
     printf("  %s                          Interactive menu mode\n", prog);
-    printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [-m scalar|simd|both|ref] [-n iters]\n", prog);
-    printf("  %s --copy -i <in.pgm> -o <out.pgm>   Byte-identical PGM round-trip copy\n", prog);
+    printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [-m scalar|simd|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --bench-all -i <in.pgm> [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --copy -i <in.pgm> -o <out.pgm>\n", prog);
 }
 
 static void run_ref_filter(FilterType filter, const PGMImage *src, PGMImage *dst,
@@ -148,38 +177,61 @@ static int run_copy_roundtrip(const char *input_path, const char *output_path) {
     return 0;
 }
 
-int main(int argc, char **argv) {
-    if (argc == 1) {
-        char input_path[512] = "tests/images/gradient_256x256.pgm";
-        int choice = 0;
+static int run_interactive(void) {
+    char input_path[512] = "tests/images/photo_real_512x512.pgm";
+    char line[512];
+    int choice = 0;
 
-        print_menu();
-        printf("Select filter: ");
-        if (scanf("%d", &choice) != 1 || choice < 1 || choice > 5) {
-            fprintf(stderr, "Invalid filter selection.\n");
+    print_menu();
+    printf("Select filter [1-6]: ");
+    read_line_trimmed(line, sizeof(line));
+    if (parse_int_strict(line, 1, 6, &choice) != 0) {
+        fprintf(stderr, "Invalid filter selection.\n");
+        return 1;
+    }
+
+    printf("Input PGM path [default: %s]: ", input_path);
+    read_line_trimmed(line, sizeof(line));
+    if (line[0] != '\0') {
+        snprintf(input_path, sizeof(input_path), "%s", line);
+    }
+
+    int brightness = 20;
+    int contrast_pct = 120;
+    if (choice == FILTER_BRIGHTNESS_CONTRAST || choice == 6) {
+        printf("Brightness delta [-255..255, default: %d]: ", brightness);
+        read_line_trimmed(line, sizeof(line));
+        if (line[0] != '\0' && parse_int_strict(line, -255, 255, &brightness) != 0) {
+            fprintf(stderr, "Invalid brightness delta.\n");
             return 1;
         }
 
-        printf("Input PGM path [default: %s]: ", input_path);
-        int ch;
-        while ((ch = getchar()) != '\n' && ch != EOF) {
+        printf("Contrast percentage [0..255, default: %d]: ", contrast_pct);
+        read_line_trimmed(line, sizeof(line));
+        if (line[0] != '\0' && parse_int_strict(line, 0, 255, &contrast_pct) != 0) {
+            fprintf(stderr, "Invalid contrast percentage.\n");
+            return 1;
         }
-        char line[512];
-        if (fgets(line, sizeof(line), stdin) != NULL) {
-            size_t len = strlen(line);
-            while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
-                line[--len] = '\0';
-            }
-            if (len > 0) {
-                snprintf(input_path, sizeof(input_path), "%s", line);
-            }
-        }
+    }
 
-        FilterType filter = (FilterType)choice;
-        int brightness = 20;
-        int contrast_pct = 120;
-        return run_once(input_path, default_output_path(filter), filter,
-                        EXEC_SIMD, 1, 0, brightness, contrast_pct, 10);
+    if (choice == 6) {
+        PGMImage *src = pgm_load(input_path);
+        if (!src) {
+            return 1;
+        }
+        bench_all_filters(src, brightness, contrast_pct, 100);
+        pgm_free(src);
+        return 0;
+    }
+
+    FilterType filter = (FilterType)choice;
+    return run_once(input_path, default_output_path(filter), filter,
+                    EXEC_SIMD, 1, 0, brightness, contrast_pct, 50);
+}
+
+int main(int argc, char **argv) {
+    if (argc == 1) {
+        return run_interactive();
     }
 
     const char *input_path = NULL;
@@ -189,6 +241,7 @@ int main(int argc, char **argv) {
     int compare_both = 0;
     int ref_only = 0;
     int copy_only = 0;
+    int bench_all = 0;
     int iters = 10;
     int brightness = 20;
     int contrast_pct = 120;
@@ -199,18 +252,32 @@ int main(int argc, char **argv) {
             return 0;
         } else if (strcmp(argv[i], "--copy") == 0) {
             copy_only = 1;
+        } else if (strcmp(argv[i], "--bench-all") == 0) {
+            bench_all = 1;
         } else if ((strcmp(argv[i], "-i") == 0 || strcmp(argv[i], "--input") == 0) && i + 1 < argc) {
             input_path = argv[++i];
         } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
             output_path = argv[++i];
         } else if ((strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "--filter") == 0) && i + 1 < argc) {
-            filter_id = atoi(argv[++i]);
+            if (parse_int_strict(argv[++i], 1, 5, &filter_id) != 0) {
+                fprintf(stderr, "Invalid filter id '%s' (expected 1..5)\n", argv[i]);
+                return 1;
+            }
         } else if ((strcmp(argv[i], "-n") == 0 || strcmp(argv[i], "--iters") == 0) && i + 1 < argc) {
-            iters = atoi(argv[++i]);
+            if (parse_int_strict(argv[++i], 1, 1000000, &iters) != 0) {
+                fprintf(stderr, "Invalid iteration count '%s'\n", argv[i]);
+                return 1;
+            }
         } else if ((strcmp(argv[i], "-b") == 0 || strcmp(argv[i], "--brightness") == 0) && i + 1 < argc) {
-            brightness = atoi(argv[++i]);
+            if (parse_int_strict(argv[++i], -255, 255, &brightness) != 0) {
+                fprintf(stderr, "Invalid brightness '%s' (expected -255..255)\n", argv[i]);
+                return 1;
+            }
         } else if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--contrast") == 0) && i + 1 < argc) {
-            contrast_pct = atoi(argv[++i]);
+            if (parse_int_strict(argv[++i], 0, 1000, &contrast_pct) != 0) {
+                fprintf(stderr, "Invalid contrast '%s' (expected 0..1000)\n", argv[i]);
+                return 1;
+            }
         } else if ((strcmp(argv[i], "-m") == 0 || strcmp(argv[i], "--mode") == 0) && i + 1 < argc) {
             const char *m = argv[++i];
             if (strcmp(m, "scalar") == 0) {
@@ -249,7 +316,21 @@ int main(int argc, char **argv) {
         return run_copy_roundtrip(input_path, output_path);
     }
 
-    if (!input_path || filter_id < 1 || filter_id > 5 || iters <= 0) {
+    if (bench_all) {
+        if (!input_path) {
+            print_usage(argv[0]);
+            return 1;
+        }
+        PGMImage *src = pgm_load(input_path);
+        if (!src) {
+            return 1;
+        }
+        bench_all_filters(src, brightness, contrast_pct, iters);
+        pgm_free(src);
+        return 0;
+    }
+
+    if (!input_path) {
         print_usage(argv[0]);
         return 1;
     }

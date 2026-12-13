@@ -42,6 +42,10 @@ brightness_contrast_scalar:
 
     movsxd  rdx, edx
     movsxd  rcx, ecx
+    test    rdi, rdi
+    jz      .done
+    test    rsi, rsi
+    jz      .done
     test    rdx, rdx
     jle     .done
     test    rcx, rcx
@@ -112,6 +116,10 @@ brightness_contrast_simd:
 
     movsxd  rdx, edx
     movsxd  rcx, ecx
+    test    rdi, rdi
+    jz      .simd_done
+    test    rsi, rsi
+    jz      .simd_done
     test    rdx, rdx
     jle     .simd_done
     test    rcx, rcx

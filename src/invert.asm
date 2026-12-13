@@ -35,6 +35,10 @@ invert_scalar:
 
     movsxd  rdx, edx                ; sign-extend w to 64-bit
     movsxd  rcx, ecx                ; sign-extend h to 64-bit
+    test    rdi, rdi
+    jz      .done
+    test    rsi, rsi
+    jz      .done
     test    rdx, rdx
     jle     .done                   ; guard w <= 0
     test    rcx, rcx
@@ -69,6 +73,10 @@ invert_simd:
 
     movsxd  rdx, edx
     movsxd  rcx, ecx
+    test    rdi, rdi
+    jz      .done
+    test    rsi, rsi
+    jz      .done
     test    rdx, rdx
     jle     .done
     test    rcx, rcx

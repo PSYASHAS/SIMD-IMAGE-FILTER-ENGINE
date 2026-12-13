@@ -17,7 +17,12 @@ uint64_t bench_now_ns(void) {
         QueryPerformanceFrequency(&freq);
     }
     QueryPerformanceCounter(&counter);
-    return (uint64_t)((counter.QuadPart * 1000000000ULL) / (uint64_t)freq.QuadPart);
+    /* Split into quotient + remainder to prevent 64-bit overflow on uptime > ~30 min */
+    uint64_t f = (uint64_t)freq.QuadPart;
+    uint64_t c = (uint64_t)counter.QuadPart;
+    uint64_t q = c / f;
+    uint64_t r = c % f;
+    return q * 1000000000ULL + (r * 1000000000ULL) / f;
 }
 #else
 #include <time.h>
@@ -37,39 +42,24 @@ static void dispatch_filter(FilterType filter, ExecMode mode,
                             int brightness, int contrast_pct) {
     switch (filter) {
         case FILTER_INVERT:
-            if (mode == EXEC_SIMD) {
-                invert_simd(src, dst, width, height);
-            } else {
-                invert_scalar(src, dst, width, height);
-            }
+            if (mode == EXEC_SIMD) invert_simd(src, dst, width, height);
+            else                   invert_scalar(src, dst, width, height);
             break;
         case FILTER_SOBEL:
-            if (mode == EXEC_SIMD) {
-                sobel_simd(src, dst, width, height);
-            } else {
-                sobel_scalar(src, dst, width, height);
-            }
+            if (mode == EXEC_SIMD) sobel_simd(src, dst, width, height);
+            else                   sobel_scalar(src, dst, width, height);
             break;
         case FILTER_GAUSSIAN:
-            if (mode == EXEC_SIMD) {
-                gaussian_simd(src, dst, width, height);
-            } else {
-                gaussian_scalar(src, dst, width, height);
-            }
+            if (mode == EXEC_SIMD) gaussian_simd(src, dst, width, height);
+            else                   gaussian_scalar(src, dst, width, height);
             break;
         case FILTER_SHARPEN:
-            if (mode == EXEC_SIMD) {
-                sharpen_simd(src, dst, width, height);
-            } else {
-                sharpen_scalar(src, dst, width, height);
-            }
+            if (mode == EXEC_SIMD) sharpen_simd(src, dst, width, height);
+            else                   sharpen_scalar(src, dst, width, height);
             break;
         case FILTER_BRIGHTNESS_CONTRAST:
-            if (mode == EXEC_SIMD) {
-                brightness_contrast_simd(src, dst, width, height, brightness, contrast_pct);
-            } else {
-                brightness_contrast_scalar(src, dst, width, height, brightness, contrast_pct);
-            }
+            if (mode == EXEC_SIMD) brightness_contrast_simd(src, dst, width, height, brightness, contrast_pct);
+            else                   brightness_contrast_scalar(src, dst, width, height, brightness, contrast_pct);
             break;
     }
 }
@@ -81,6 +71,12 @@ BenchResult bench_run_filter(FilterType filter, ExecMode mode,
     BenchResult res = {0.0, 0.0};
     if (!src || !dst || !src->data || !dst->data || iterations <= 0) {
         return res;
+    }
+
+    /* Warmup pass to fault pages & warm instruction/data caches */
+    if (iterations > 1) {
+        dispatch_filter(filter, mode, src->data, dst->data,
+                        src->width, src->height, brightness, contrast_pct);
     }
 
     uint64_t start = bench_now_ns();
@@ -134,4 +130,53 @@ void bench_compare_filter(FilterType filter,
 
     pgm_free(dst_scalar);
     pgm_free(dst_simd);
+}
+
+void bench_all_filters(const PGMImage *src,
+                       int brightness, int contrast_pct,
+                       int iterations) {
+    static const struct {
+        FilterType type;
+        const char *label;
+    } kAll[] = {
+        {FILTER_INVERT,              "Inversion"},
+        {FILTER_BRIGHTNESS_CONTRAST, "Brightness / Contrast"},
+        {FILTER_SOBEL,               "Sobel Edge Detection"},
+        {FILTER_GAUSSIAN,            "Gaussian Smoothing"},
+        {FILTER_SHARPEN,             "Sharpening"}
+    };
+
+    if (!src || iterations <= 0) {
+        return;
+    }
+    PGMImage *dst_s = pgm_create(src->width, src->height, src->maxval);
+    PGMImage *dst_v = pgm_create(src->width, src->height, src->maxval);
+    if (!dst_s || !dst_v) {
+        pgm_free(dst_s);
+        pgm_free(dst_v);
+        return;
+    }
+
+    printf("=== Full Benchmark (%dx%d, %d iters, b=%d, c=%d%%) ===\n",
+           src->width, src->height, iterations, brightness, contrast_pct);
+    printf("%-22s | %10s | %10s | %8s | %8s\n",
+           "Filter", "Scalar(ms)", "SIMD(ms)", "Speedup", "MaxDiff");
+    printf("-----------------------+------------+------------+----------+---------\n");
+
+    for (size_t i = 0; i < sizeof(kAll) / sizeof(kAll[0]); i++) {
+        BenchResult s = bench_run_filter(kAll[i].type, EXEC_SCALAR, src, dst_s,
+                                         brightness, contrast_pct, iterations);
+        BenchResult v = bench_run_filter(kAll[i].type, EXEC_SIMD, src, dst_v,
+                                         brightness, contrast_pct, iterations);
+        int max_diff = 0;
+        size_t mismatches = 0;
+        pgm_diff(dst_s, dst_v, &max_diff, &mismatches);
+        double speedup = (v.elapsed_ms > 0.0) ? (s.elapsed_ms / v.elapsed_ms) : 0.0;
+
+        printf("%-22s | %10.4f | %10.4f | %7.2fx | %8d\n",
+               kAll[i].label, s.elapsed_ms, v.elapsed_ms, speedup, max_diff);
+    }
+
+    pgm_free(dst_s);
+    pgm_free(dst_v);
 }

@@ -81,9 +81,9 @@ typedef struct {
 
 static const FilterSpec kFilters[] = {
     {"invert",  FILTER_INVERT,              1, 1},
-    {"sobel",   FILTER_SOBEL,               1, 0},
-    {"gauss",   FILTER_GAUSSIAN,            1, 0},
-    {"sharpen", FILTER_SHARPEN,             1, 0},
+    {"sobel",   FILTER_SOBEL,               1, 1},
+    {"gauss",   FILTER_GAUSSIAN,            1, 1},
+    {"sharpen", FILTER_SHARPEN,             1, 1},
     {"bc",      FILTER_BRIGHTNESS_CONTRAST, 1, 1}
 };
 
@@ -397,7 +397,7 @@ int main(int argc, char **argv) {
     const int brightness = 20;
     const int contrast_pct = 150;
 
-    printf("=== SIMD Image Filter Engine: Phase 4 Simple-SIMD Test Runner ===\n");
+    printf("=== SIMD Image Filter Engine: Full Scalar + SSE2 Test Runner ===\n");
 
     for (size_t i = 0; i < num_cases; i++) {
         const TestCase *tc = &kTestCases[i];
@@ -504,10 +504,29 @@ int main(int argc, char **argv) {
             failures++;
         }
 
+        /* Verify NULL-pointer and non-positive dimension guards across all ASM routines */
+        printf("[TEST] asm_null_and_empty_guards... ");
+        uint8_t dummy = 42;
+        invert_scalar(NULL, &dummy, 1, 1);
+        invert_simd(&dummy, NULL, 1, 1);
+        sobel_scalar(NULL, &dummy, 0, 5);
+        sobel_simd(&dummy, &dummy, 5, 0);
+        gaussian_scalar(NULL, &dummy, -1, 5);
+        gaussian_simd(&dummy, NULL, 5, 5);
+        sharpen_scalar(NULL, &dummy, 5, 5);
+        sharpen_simd(&dummy, &dummy, 0, 0);
+        brightness_contrast_scalar(NULL, &dummy, 5, 5, 10, 100);
+        brightness_contrast_simd(&dummy, NULL, 5, 5, 10, 100);
+        if (dummy == 42) {
+            printf("PASS\n");
+        } else {
+            printf("FAIL (dummy modified)\n");
+            failures++;
+        }
+
         failures += test_c_reference_unit_cases();
         failures += test_pgm_parser_edge_cases();
-        printf("Note: All 5 scalar ASM filters + invert/bc SIMD verified byte-for-byte vs C ref.\n");
-        printf("      SIMD kernels for sobel/gauss/sharpen (3x3 convolutions) are next.\n");
+        printf("Note: All 5 scalar AND SSE2 SIMD filters verified byte-for-byte vs C ref.\n");
     }
 
     printf("=== Summary: %zu/%zu image suites %s ===\n",
