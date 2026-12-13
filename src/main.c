@@ -41,6 +41,7 @@ static void print_usage(const char *prog) {
     printf("Usage:\n");
     printf("  %s                          Interactive menu mode\n", prog);
     printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [-m scalar|simd|both] [-n iters]\n", prog);
+    printf("  %s --copy -i <in.pgm> -o <out.pgm>   Byte-identical PGM round-trip copy\n", prog);
 }
 
 static int run_once(const char *input_path, const char *output_path,
@@ -78,6 +79,40 @@ static int run_once(const char *input_path, const char *output_path,
     }
 
     printf("Processing completed.\n");
+    printf("Output: %s\n", output_path);
+
+    pgm_free(dst);
+    pgm_free(src);
+    return 0;
+}
+
+static int run_copy_roundtrip(const char *input_path, const char *output_path) {
+    PGMImage *src = pgm_load(input_path);
+    if (!src) {
+        return 1;
+    }
+
+    PGMImage *dst = pgm_create(src->width, src->height, src->maxval);
+    if (!dst) {
+        fprintf(stderr, "Failed to allocate destination buffer\n");
+        pgm_free(src);
+        return 1;
+    }
+
+    uint64_t t0 = bench_now_ns();
+    memcpy(dst->data, src->data, (size_t)src->width * (size_t)src->height);
+    uint64_t t1 = bench_now_ns();
+
+    if (pgm_save(output_path, dst) != 0) {
+        pgm_free(dst);
+        pgm_free(src);
+        return 1;
+    }
+
+    printf("Mode: PGM I/O Byte-Identical Copy\n");
+    printf("Input: %s (%d x %d, maxval=%d)\n",
+           input_path, src->width, src->height, src->maxval);
+    printf("Execution time: %.4f ms\n", (double)(t1 - t0) / 1e6);
     printf("Output: %s\n", output_path);
 
     pgm_free(dst);
@@ -124,6 +159,7 @@ int main(int argc, char **argv) {
     int filter_id = 1;
     ExecMode mode = EXEC_SIMD;
     int compare_both = 0;
+    int copy_only = 0;
     int iters = 10;
     int brightness = 20;
     int contrast_pct = 120;
@@ -132,6 +168,8 @@ int main(int argc, char **argv) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_usage(argv[0]);
             return 0;
+        } else if (strcmp(argv[i], "--copy") == 0) {
+            copy_only = 1;
         } else if ((strcmp(argv[i], "-i") == 0 || strcmp(argv[i], "--input") == 0) && i + 1 < argc) {
             input_path = argv[++i];
         } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
@@ -163,6 +201,17 @@ int main(int argc, char **argv) {
             print_usage(argv[0]);
             return 1;
         }
+    }
+
+    if (copy_only) {
+        if (!input_path) {
+            print_usage(argv[0]);
+            return 1;
+        }
+        if (!output_path) {
+            output_path = "output/copy.pgm";
+        }
+        return run_copy_roundtrip(input_path, output_path);
     }
 
     if (!input_path || filter_id < 1 || filter_id > 5 || iters <= 0) {
