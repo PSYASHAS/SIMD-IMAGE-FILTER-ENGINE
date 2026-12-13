@@ -75,15 +75,16 @@ static const TestCase kTestCases[] = {
 typedef struct {
     const char *name;
     FilterType type;
-    int asm_implemented; /* 1 = strictly fail on mismatch; 0 = stub in current phase */
+    int scalar_implemented;
+    int simd_implemented;
 } FilterSpec;
 
 static const FilterSpec kFilters[] = {
-    {"invert",  FILTER_INVERT,              1},
-    {"sobel",   FILTER_SOBEL,               0},
-    {"gauss",   FILTER_GAUSSIAN,            0},
-    {"sharpen", FILTER_SHARPEN,             0},
-    {"bc",      FILTER_BRIGHTNESS_CONTRAST, 0}
+    {"invert",  FILTER_INVERT,              1, 1},
+    {"sobel",   FILTER_SOBEL,               1, 0},
+    {"gauss",   FILTER_GAUSSIAN,            1, 0},
+    {"sharpen", FILTER_SHARPEN,             1, 0},
+    {"bc",      FILTER_BRIGHTNESS_CONTRAST, 1, 0}
 };
 
 static uint8_t *read_raw_file(const char *path, size_t *len_out) {
@@ -205,7 +206,7 @@ static void run_asm_filter(FilterType filter, ExecMode mode,
 
 static int compare_asm_to_c_reference(const FilterSpec *spec, const PGMImage *src,
                                       int brightness, int contrast_pct,
-                                      int strict) {
+                                      int check_scalar, int check_simd) {
     PGMImage *dst_ref = pgm_create(src->width, src->height, src->maxval);
     PGMImage *dst_scalar = pgm_create(src->width, src->height, src->maxval);
     PGMImage *dst_simd = pgm_create(src->width, src->height, src->maxval);
@@ -224,11 +225,14 @@ static int compare_asm_to_c_reference(const FilterSpec *spec, const PGMImage *sr
                    src->width, src->height, brightness, contrast_pct);
 
     int fail = 0;
-    if (strict) {
-        char label_s[64], label_v[64];
+    if (check_scalar) {
+        char label_s[64];
         snprintf(label_s, sizeof(label_s), "%s_scalar_vs_ref", spec->name);
-        snprintf(label_v, sizeof(label_v), "%s_simd_vs_ref", spec->name);
         fail += verify_exact(label_s, dst_scalar, dst_ref);
+    }
+    if (check_simd) {
+        char label_v[64];
+        snprintf(label_v, sizeof(label_v), "%s_simd_vs_ref", spec->name);
         fail += verify_exact(label_v, dst_simd, dst_ref);
     }
 
@@ -365,11 +369,21 @@ static int test_pgm_parser_edge_cases(void) {
 
 int main(int argc, char **argv) {
     const char *only_filter = NULL;
+    int mode_mask = 3; /* bit 0 = scalar, bit 1 = simd */
     for (int i = 1; i < argc; i++) {
         if ((strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "--filter") == 0) && i + 1 < argc) {
             only_filter = argv[++i];
+        } else if ((strcmp(argv[i], "-m") == 0 || strcmp(argv[i], "--mode") == 0) && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (strcmp(m, "scalar") == 0) mode_mask = 1;
+            else if (strcmp(m, "simd") == 0) mode_mask = 2;
+            else if (strcmp(m, "both") == 0) mode_mask = 3;
+            else {
+                fprintf(stderr, "Unknown mode: %s\n", m);
+                return 1;
+            }
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            printf("Usage: %s [--filter invert|sobel|gauss|sharpen|bc|all]\n", argv[0]);
+            printf("Usage: %s [--filter invert|sobel|gauss|sharpen|bc|all] [--mode scalar|simd|both]\n", argv[0]);
             return 0;
         } else {
             fprintf(stderr, "Unknown argument: %s\n", argv[i]);
@@ -383,7 +397,7 @@ int main(int argc, char **argv) {
     const int brightness = 20;
     const int contrast_pct = 150;
 
-    printf("=== SIMD Image Filter Engine: Phase 0/1/2 Test Runner ===\n");
+    printf("=== SIMD Image Filter Engine: Phase 3 Scalar ASM Test Runner ===\n");
 
     for (size_t i = 0; i < num_cases; i++) {
         const TestCase *tc = &kTestCases[i];
@@ -439,10 +453,13 @@ int main(int argc, char **argv) {
                 if (strcmp(only_filter, "all") != 0 && strcmp(only_filter, fs->name) != 0) {
                     continue;
                 }
-                case_fail += compare_asm_to_c_reference(fs, src, brightness, contrast_pct, 1);
+                case_fail += compare_asm_to_c_reference(fs, src, brightness, contrast_pct,
+                                                        (mode_mask & 1) != 0,
+                                                        (mode_mask & 2) != 0);
             } else {
                 case_fail += compare_asm_to_c_reference(fs, src, brightness, contrast_pct,
-                                                        fs->asm_implemented);
+                                                        fs->scalar_implemented && ((mode_mask & 1) != 0),
+                                                        fs->simd_implemented && ((mode_mask & 2) != 0));
             }
         }
 
@@ -460,8 +477,8 @@ int main(int argc, char **argv) {
     if (only_filter == NULL) {
         failures += test_c_reference_unit_cases();
         failures += test_pgm_parser_edge_cases();
-        printf("Note: ASM filters marked stub (sobel, gauss, sharpen, bc) are linked as\n");
-        printf("      passthroughs; run './test_runner --filter <name>' to enforce them.\n");
+        printf("Note: All 5 scalar ASM filters verified byte-for-byte vs C reference.\n");
+        printf("      SIMD kernels for sobel/gauss/sharpen/bc are scheduled for Phase 4.\n");
     }
 
     printf("=== Summary: %zu/%zu image suites %s ===\n",

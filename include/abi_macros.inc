@@ -16,29 +16,63 @@
 %define ABI_MACROS_INC
 
 %ifdef WIN64
-    ; Map logical System-V-like argument registers to Microsoft x64 ABI
-    ; Callers using these macros should normalize args at function entry.
+    ; Normalize Microsoft x64 ABI args 1..4 (rcx, rdx, r8, r9) into
+    ; System V register convention (rdi, rsi, rdx, rcx), preserving rdi/rsi.
     %macro LOAD_4ARGS 0
-        ; On entry: rcx=arg1, rdx=arg2, r8=arg3, r9=arg4
-        ; Move into rdi=arg1, rsi=arg2, rdx=arg3, rcx=arg4 (preserving rdi/rsi!)
-        push rdi
-        push rsi
-        mov rdi, rcx
-        mov rsi, rdx
-        mov rdx, r8
-        mov rcx, r9
+        push    rdi
+        push    rsi
+        mov     rdi, rcx
+        mov     rsi, rdx
+        mov     rdx, r8
+        mov     rcx, r9
     %endmacro
 
     %macro RESTORE_4ARGS 0
-        pop rsi
-        pop rdi
+        pop     rsi
+        pop     rdi
+    %endmacro
+
+    ; Normalize Microsoft x64 ABI args 1..6 into System V convention
+    ; (rdi, rsi, rdx, rcx, r8, r9) inside an rbp-anchored stack frame:
+    ;   [rbp+0]  = saved rbp
+    ;   [rbp+8]  = return address
+    ;   [rbp+16..40] = 32-byte Microsoft x64 shadow space
+    ;   [rbp+48] = arg5 (brightness)
+    ;   [rbp+56] = arg6 (contrast_pct)
+    %macro LOAD_6ARGS 0
+        push    rbp
+        mov     rbp, rsp
+        push    rdi
+        push    rsi
+        mov     rdi, rcx
+        mov     rsi, rdx
+        mov     rdx, r8
+        mov     rcx, r9
+        mov     r8d, dword [rbp + 48]
+        mov     r9d, dword [rbp + 56]
+    %endmacro
+
+    %macro RESTORE_6ARGS 0
+        pop     rsi
+        pop     rdi
+        pop     rbp
     %endmacro
 %else
     %macro LOAD_4ARGS 0
-        ; System V AMD64 ABI already passes arg1..arg4 in rdi, rsi, rdx, rcx
+        ; System V AMD64 ABI already passes args 1..4 in rdi, rsi, rdx, rcx
     %endmacro
 
     %macro RESTORE_4ARGS 0
+    %endmacro
+
+    %macro LOAD_6ARGS 0
+        ; System V AMD64 ABI already passes args 1..6 in rdi, rsi, rdx, rcx, r8, r9
+        push    rbp
+        mov     rbp, rsp
+    %endmacro
+
+    %macro RESTORE_6ARGS 0
+        pop     rbp
     %endmacro
 %endif
 
