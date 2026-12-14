@@ -190,6 +190,10 @@ sharpen_simd:
     rep     movsb
 
     pxor    xmm5, xmm5              ; xmm5 = 0 for punpcklbw zero-extension
+    mov     eax, 5
+    movd    xmm4, eax
+    punpcklwd xmm4, xmm4
+    pshufd  xmm4, xmm4, 0x00        ; xmm4 = 8 x int16(5) for pmullw
     mov     rbx, 1
 
 .simd_row_loop:
@@ -219,9 +223,7 @@ sharpen_simd:
 
     movq      xmm0, [r9 + rcx]
     punpcklbw xmm0, xmm5            ; p11
-    movdqa    xmm1, xmm0
-    psllw     xmm0, 2               ; 4*p11
-    paddw     xmm0, xmm1            ; 5*p11
+    pmullw    xmm0, xmm4            ; 5 * p11
 
     movq      xmm1, [r8 + rcx]
     punpcklbw xmm1, xmm5            ; p01
