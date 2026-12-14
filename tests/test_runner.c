@@ -235,6 +235,11 @@ static int compare_asm_to_c_reference(const FilterSpec *spec, const PGMImage *sr
         snprintf(label_v, sizeof(label_v), "%s_simd_vs_ref", spec->name);
         fail += verify_exact(label_v, dst_simd, dst_ref);
     }
+    if (check_scalar && check_simd) {
+        char label_sv[64];
+        snprintf(label_sv, sizeof(label_sv), "%s_simd_vs_scalar", spec->name);
+        fail += verify_exact(label_sv, dst_simd, dst_scalar);
+    }
 
     pgm_free(dst_ref);
     pgm_free(dst_scalar);
