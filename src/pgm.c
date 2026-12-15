@@ -1,3 +1,7 @@
+#if !defined(_WIN32) && !defined(_ISOC11_SOURCE)
+#define _ISOC11_SOURCE
+#endif
+
 #include "pgm.h"
 
 #include <ctype.h>
@@ -6,6 +10,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#include <malloc.h>
+#endif
 
 static int skip_ws_and_comments(FILE *fp) {
     int c;
@@ -94,18 +102,30 @@ PGMImage *pgm_create(int width, int height, int maxval) {
         return NULL;
     }
     size_t total = w * h;
+    if (total > SIZE_MAX - 15) {
+        fprintf(stderr, "pgm_create: aligned allocation size overflow\n");
+        return NULL;
+    }
+    /* aligned_alloc(16, size) requires size to be a multiple of 16 */
+    size_t aligned_total = (total + 15U) & ~(size_t)15U;
 
     PGMImage *img = (PGMImage *)malloc(sizeof(PGMImage));
     if (!img) {
         fprintf(stderr, "pgm_create: out of memory allocating header\n");
         return NULL;
     }
-    img->data = (uint8_t *)calloc(total, sizeof(uint8_t));
+#ifdef _WIN32
+    img->data = (uint8_t *)_aligned_malloc(aligned_total, 16);
+#else
+    img->data = (uint8_t *)aligned_alloc(16, aligned_total);
+#endif
     if (!img->data) {
-        fprintf(stderr, "pgm_create: out of memory allocating %zu pixel bytes\n", total);
+        fprintf(stderr, "pgm_create: out of memory allocating %zu aligned pixel bytes\n",
+                aligned_total);
         free(img);
         return NULL;
     }
+    memset(img->data, 0, aligned_total);
     img->width = width;
     img->height = height;
     img->maxval = maxval;
@@ -231,7 +251,11 @@ void pgm_free(PGMImage *img) {
     if (!img) {
         return;
     }
+#ifdef _WIN32
+    _aligned_free(img->data);
+#else
     free(img->data);
+#endif
     free(img);
 }
 

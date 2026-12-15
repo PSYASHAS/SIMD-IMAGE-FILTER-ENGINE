@@ -42,6 +42,11 @@ void bench_all_filters(const PGMImage *src,
                        int brightness, int contrast_pct,
                        int iterations);
 
+/**
+ * Compare movdqa (aligned) vs movdqu (aligned buffer) vs movdqu (misaligned +1).
+ */
+void bench_compare_alignment(int width, int height, int iterations);
+
 #ifdef __cplusplus
 }
 #endif

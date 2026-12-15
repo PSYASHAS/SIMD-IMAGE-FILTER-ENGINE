@@ -36,6 +36,7 @@ typedef enum {
 /* 1. Pixel Inversion: dst[i] = 255 - src[i] */
 void invert_scalar(const uint8_t *src, uint8_t *dst, int w, int h);
 void invert_simd(const uint8_t *src, uint8_t *dst, int w, int h);
+void invert_simd_unaligned(const uint8_t *src, uint8_t *dst, int w, int h);
 
 /* 2. Sobel Edge Detection (3x3 Gx/Gy gradient magnitude) */
 void sobel_scalar(const uint8_t *src, uint8_t *dst, int w, int h);

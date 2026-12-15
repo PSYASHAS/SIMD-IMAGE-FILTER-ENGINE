@@ -4,7 +4,9 @@
 
 #include "bench.h"
 
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -179,4 +181,61 @@ void bench_all_filters(const PGMImage *src,
 
     pgm_free(dst_s);
     pgm_free(dst_v);
+}
+
+void bench_compare_alignment(int width, int height, int iterations) {
+    if (width <= 0 || height <= 0 || iterations <= 0) {
+        return;
+    }
+    /* Allocate +16 extra bytes so we can test a +1 misaligned offset safely */
+    PGMImage *src_pad = pgm_create(width + 16, height, 255);
+    PGMImage *dst_pad = pgm_create(width + 16, height, 255);
+    if (!src_pad || !dst_pad) {
+        pgm_free(src_pad);
+        pgm_free(dst_pad);
+        return;
+    }
+
+    size_t total = (size_t)width * (size_t)height;
+    for (size_t i = 0; i < total + 16; i++) {
+        src_pad->data[i] = (uint8_t)(i & 0xFF);
+    }
+
+    /* Warmup */
+    invert_simd(src_pad->data, dst_pad->data, width, height);
+    invert_simd_unaligned(src_pad->data, dst_pad->data, width, height);
+    invert_simd_unaligned(src_pad->data + 1, dst_pad->data + 1, width, height);
+
+    uint64_t t0 = bench_now_ns();
+    for (int i = 0; i < iterations; i++) {
+        invert_simd(src_pad->data, dst_pad->data, width, height);
+    }
+    uint64_t t1 = bench_now_ns();
+
+    for (int i = 0; i < iterations; i++) {
+        invert_simd_unaligned(src_pad->data, dst_pad->data, width, height);
+    }
+    uint64_t t2 = bench_now_ns();
+
+    for (int i = 0; i < iterations; i++) {
+        invert_simd_unaligned(src_pad->data + 1, dst_pad->data + 1, width, height);
+    }
+    uint64_t t3 = bench_now_ns();
+
+    double ms_dqa     = ((double)(t1 - t0) / (double)iterations) / 1e6;
+    double ms_dqu_aln = ((double)(t2 - t1) / (double)iterations) / 1e6;
+    double ms_dqu_mis = ((double)(t3 - t2) / (double)iterations) / 1e6;
+    double mp = (double)total / 1e6;
+
+    printf("=== Alignment Benchmark: movdqa vs movdqu (%dx%d, %d iters) ===\n",
+           width, height, iterations);
+    printf("  movdqa (16B aligned ptr)   : %.4f ms (%.2f MP/s)\n",
+           ms_dqa, (ms_dqa > 0.0) ? mp / (ms_dqa / 1000.0) : 0.0);
+    printf("  movdqu (16B aligned ptr)   : %.4f ms (%.2f MP/s)\n",
+           ms_dqu_aln, (ms_dqu_aln > 0.0) ? mp / (ms_dqu_aln / 1000.0) : 0.0);
+    printf("  movdqu (+1 misaligned ptr) : %.4f ms (%.2f MP/s)\n",
+           ms_dqu_mis, (ms_dqu_mis > 0.0) ? mp / (ms_dqu_mis / 1000.0) : 0.0);
+
+    pgm_free(src_pad);
+    pgm_free(dst_pad);
 }

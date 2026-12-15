@@ -509,6 +509,43 @@ int main(int argc, char **argv) {
             failures++;
         }
 
+        /* Verify 16-byte alignment of pgm_create and misaligned (+1) SIMD fallback */
+        printf("[TEST] aligned_alloc_and_misaligned_simd... ");
+        PGMImage *aln_src = pgm_load("tests/images/odd_31x19.pgm");
+        PGMImage *aln_dst = aln_src ? pgm_create(aln_src->width, aln_src->height, 255) : NULL;
+        int aln_fail = 0;
+        if (!aln_src || !aln_dst ||
+            (((uintptr_t)aln_src->data & 15U) != 0) ||
+            (((uintptr_t)aln_dst->data & 15U) != 0)) {
+            aln_fail++;
+        } else {
+            uint8_t raw_in[70], raw_ref[70], raw_out[70];
+            for (int k = 0; k < 70; k++) {
+                raw_in[k] = (uint8_t)(k * 3 + 7);
+            }
+            /* Deliberately pass +1 misaligned buffer pointers of size 67 (4x16 + 3 tail) */
+            ref_invert(raw_in + 1, raw_ref + 1, 67, 1);
+            invert_simd(raw_in + 1, raw_out + 1, 67, 1);
+            if (memcmp(raw_out + 1, raw_ref + 1, 67) != 0) aln_fail++;
+            memset(raw_out, 0, sizeof(raw_out));
+            invert_simd_unaligned(raw_in + 1, raw_out + 1, 67, 1);
+            if (memcmp(raw_out + 1, raw_ref + 1, 67) != 0) aln_fail++;
+            ref_bc(raw_in + 1, raw_ref + 1, 67, 1, 20, 100);
+            brightness_contrast_simd(raw_in + 1, raw_out + 1, 67, 1, 20, 100);
+            if (memcmp(raw_out + 1, raw_ref + 1, 67) != 0) aln_fail++;
+            ref_bc(raw_in + 1, raw_ref + 1, 67, 1, 20, 150);
+            brightness_contrast_simd(raw_in + 1, raw_out + 1, 67, 1, 20, 150);
+            if (memcmp(raw_out + 1, raw_ref + 1, 67) != 0) aln_fail++;
+        }
+        pgm_free(aln_src);
+        pgm_free(aln_dst);
+        if (aln_fail == 0) {
+            printf("PASS\n");
+        } else {
+            printf("FAIL (%d check(s))\n", aln_fail);
+            failures++;
+        }
+
         /* Verify NULL-pointer and non-positive dimension guards across all ASM routines */
         printf("[TEST] asm_null_and_empty_guards... ");
         uint8_t dummy = 42;

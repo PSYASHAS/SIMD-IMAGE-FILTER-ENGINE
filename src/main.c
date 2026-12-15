@@ -71,6 +71,7 @@ static void print_usage(const char *prog) {
     printf("  %s                          Interactive menu mode\n", prog);
     printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [-m scalar|simd|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-all -i <in.pgm> [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --bench-align [-n iters]\n", prog);
     printf("  %s --copy -i <in.pgm> -o <out.pgm>\n", prog);
 }
 
@@ -242,6 +243,7 @@ int main(int argc, char **argv) {
     int ref_only = 0;
     int copy_only = 0;
     int bench_all = 0;
+    int bench_align = 0;
     int iters = 10;
     int brightness = 20;
     int contrast_pct = 120;
@@ -254,6 +256,8 @@ int main(int argc, char **argv) {
             copy_only = 1;
         } else if (strcmp(argv[i], "--bench-all") == 0) {
             bench_all = 1;
+        } else if (strcmp(argv[i], "--bench-align") == 0) {
+            bench_align = 1;
         } else if ((strcmp(argv[i], "-i") == 0 || strcmp(argv[i], "--input") == 0) && i + 1 < argc) {
             input_path = argv[++i];
         } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
@@ -314,6 +318,12 @@ int main(int argc, char **argv) {
             output_path = "output/copy.pgm";
         }
         return run_copy_roundtrip(input_path, output_path);
+    }
+
+    if (bench_align) {
+        bench_compare_alignment(512, 512, iters);
+        bench_compare_alignment(2048, 2048, iters);
+        return 0;
     }
 
     if (bench_all) {
