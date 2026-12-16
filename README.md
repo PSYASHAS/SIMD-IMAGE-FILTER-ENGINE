@@ -43,7 +43,12 @@ An x86-64 NASM assembly image-processing engine paired with a C11 driver for bin
 │   └── test_runner.c    # Byte-exact ASM vs C reference & I/O verification suite
 ├── scripts/
 │   ├── generate_test_pgms.py
+│   ├── plot_benchmarks.py
 │   └── setup_ubuntu.sh
+├── benchmarks/
+│   ├── benchmark_results.csv
+│   ├── speedup_per_filter.png
+│   └── execution_time_comparison.png
 ├── output/
 └── Makefile
 ```
@@ -77,9 +82,15 @@ Single filter & comparison:
 ./simd_filter -i tests/images/photo_real_512x512.pgm -f 2 -m both -n 200 -o output/sobel.pgm
 ```
 
-Benchmark all 5 filters on an image:
+Benchmark all 5 filters on an image (quick average):
 ```bash
 ./simd_filter --bench-all -i tests/images/photo_real_512x512.pgm -n 200
+```
+
+Run the **Phase 7** multi-size median benchmark (`512²`, `2048²`, `4096²`, 5 warmups discarded + 25 timed runs, comparing Scalar C `-O2 -fno-tree-vectorize`, Scalar ASM, SSE2 SIMD ASM, and GCC AutoVec C `-O3`) and plot results:
+```bash
+make bench
+python3 scripts/plot_benchmarks.py
 ```
 
 Compare `movdqa` (16-byte aligned) vs `movdqu` (aligned & `+1` misaligned):
@@ -97,15 +108,28 @@ Generate a C reference output:
 ./simd_filter -i tests/images/photo_real_512x512.pgm -f 2 -m ref -o output/ref_sobel.pgm
 ```
 
-### Measured Performance (`512×512`, 200 iterations, Ubuntu WSL2 `elf64`)
+### Phase 7 Measured Performance (Ubuntu WSL2 `elf64`, Median of 25 Runs, 5 Warmups, `MaxDiff = 0`)
 
-| Filter | Scalar (ms) | SIMD (ms) | Speedup | MaxDiff |
-| :--- | :---: | :---: | :---: | :---: |
-| Inversion | 0.4795 | 0.0062 | 76.94x | 0 |
-| Brightness / Contrast (`b=20, c=120%`) | 0.6133 | 0.0370 | 16.56x | 0 |
-| Sobel Edge Detection | 0.6451 | 0.1215 | 5.31x | 0 |
-| Gaussian Smoothing | 0.5070 | 0.1075 | 4.72x | 0 |
-| Sharpening | 0.3183 | 0.0418 | 7.62x | 0 |
+| Size | Filter | Scalar C (`-O2 no-vec`) | Scalar ASM | SSE2 SIMD ASM | GCC AutoVec C (`-O3`) | Speedup vs Scalar ASM | Speedup vs Scalar C |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `512×512` | Inversion | 0.156 ms | 1.043 ms | **0.011 ms** | 0.011 ms | **91.92x** | 13.76x |
+| `512×512` | Brightness/Contrast | 0.501 ms | 0.507 ms | **0.023 ms** | 0.249 ms | **22.49x** | 22.24x |
+| `512×512` | Gaussian | 0.233 ms | 0.268 ms | **0.057 ms** | 0.072 ms | **4.74x** | 4.11x |
+| `512×512` | Sharpening | 0.341 ms | 0.383 ms | **0.083 ms** | 0.202 ms | **4.63x** | 4.12x |
+| `512×512` | Sobel | 0.624 ms | 0.729 ms | **0.172 ms** | 0.149 ms | **4.25x** | 3.64x |
+| `2048×2048` | Inversion | 1.179 ms | 7.476 ms | **0.183 ms** | 0.328 ms | **40.96x** | 6.46x |
+| `2048×2048` | Brightness/Contrast | 3.461 ms | 6.239 ms | **0.364 ms** | 4.953 ms | **17.13x** | 9.50x |
+| `2048×2048` | Gaussian | 4.232 ms | 4.776 ms | **0.998 ms** | 1.186 ms | **4.78x** | 4.24x |
+| `2048×2048` | Sharpening | 5.443 ms | 3.973 ms | **1.008 ms** | 2.568 ms | **3.94x** | 5.40x |
+| `2048×2048` | Sobel | 6.764 ms | 8.446 ms | **1.443 ms** | 2.250 ms | **5.85x** | 4.69x |
+| `4096×4096` | Inversion | 5.273 ms | 28.054 ms | **2.937 ms** | 3.166 ms | **9.55x** | 1.80x |
+| `4096×4096` | Brightness/Contrast | 15.618 ms | 28.368 ms | **2.643 ms** | 17.809 ms | **10.73x** | 5.91x |
+| `4096×4096` | Gaussian | 18.706 ms | 21.650 ms | **4.338 ms** | 5.005 ms | **4.99x** | 4.31x |
+| `4096×4096` | Sharpening | 20.029 ms | 17.066 ms | **4.587 ms** | 6.166 ms | **3.72x** | 4.37x |
+| `4096×4096` | Sobel | 27.995 ms | 35.101 ms | **7.710 ms** | 6.469 ms | **4.55x** | 3.63x |
+
+![Speedup per filter](benchmarks/speedup_per_filter.png)
+![Execution time comparison](benchmarks/execution_time_comparison.png)
 
 ### `movdqa` vs `movdqu` Alignment Comparison (Ubuntu WSL2 `elf64`, 200 iters)
 

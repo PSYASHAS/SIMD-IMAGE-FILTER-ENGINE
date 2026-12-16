@@ -3,10 +3,13 @@
 #endif
 
 #include "bench.h"
+#include "c_autovec.h"
+#include "ref_filters.h"
 
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -38,32 +41,82 @@ uint64_t bench_now_ns(void) {
 }
 #endif
 
-static void dispatch_filter(FilterType filter, ExecMode mode,
-                            const uint8_t *src, uint8_t *dst,
-                            int width, int height,
-                            int brightness, int contrast_pct) {
+typedef enum {
+    IMPL_SCALAR_C = 0,
+    IMPL_SCALAR_ASM = 1,
+    IMPL_SIMD_ASM = 2,
+    IMPL_AUTOVEC_C = 3
+} ImplKind;
+
+static void dispatch_impl(FilterType filter, ImplKind impl,
+                          const uint8_t *src, uint8_t *dst,
+                          int width, int height,
+                          int brightness, int contrast_pct) {
     switch (filter) {
         case FILTER_INVERT:
-            if (mode == EXEC_SIMD) invert_simd(src, dst, width, height);
-            else                   invert_scalar(src, dst, width, height);
+            if (impl == IMPL_SCALAR_C)       ref_invert(src, dst, width, height);
+            else if (impl == IMPL_SCALAR_ASM) invert_scalar(src, dst, width, height);
+            else if (impl == IMPL_SIMD_ASM)   invert_simd(src, dst, width, height);
+            else                              autovec_invert(src, dst, width, height);
             break;
         case FILTER_SOBEL:
-            if (mode == EXEC_SIMD) sobel_simd(src, dst, width, height);
-            else                   sobel_scalar(src, dst, width, height);
+            if (impl == IMPL_SCALAR_C)       ref_sobel(src, dst, width, height);
+            else if (impl == IMPL_SCALAR_ASM) sobel_scalar(src, dst, width, height);
+            else if (impl == IMPL_SIMD_ASM)   sobel_simd(src, dst, width, height);
+            else                              autovec_sobel(src, dst, width, height);
             break;
         case FILTER_GAUSSIAN:
-            if (mode == EXEC_SIMD) gaussian_simd(src, dst, width, height);
-            else                   gaussian_scalar(src, dst, width, height);
+            if (impl == IMPL_SCALAR_C)       ref_gauss(src, dst, width, height);
+            else if (impl == IMPL_SCALAR_ASM) gaussian_scalar(src, dst, width, height);
+            else if (impl == IMPL_SIMD_ASM)   gaussian_simd(src, dst, width, height);
+            else                              autovec_gauss(src, dst, width, height);
             break;
         case FILTER_SHARPEN:
-            if (mode == EXEC_SIMD) sharpen_simd(src, dst, width, height);
-            else                   sharpen_scalar(src, dst, width, height);
+            if (impl == IMPL_SCALAR_C)       ref_sharpen(src, dst, width, height);
+            else if (impl == IMPL_SCALAR_ASM) sharpen_scalar(src, dst, width, height);
+            else if (impl == IMPL_SIMD_ASM)   sharpen_simd(src, dst, width, height);
+            else                              autovec_sharpen(src, dst, width, height);
             break;
         case FILTER_BRIGHTNESS_CONTRAST:
-            if (mode == EXEC_SIMD) brightness_contrast_simd(src, dst, width, height, brightness, contrast_pct);
-            else                   brightness_contrast_scalar(src, dst, width, height, brightness, contrast_pct);
+            if (impl == IMPL_SCALAR_C)       ref_bc(src, dst, width, height, brightness, contrast_pct);
+            else if (impl == IMPL_SCALAR_ASM) brightness_contrast_scalar(src, dst, width, height, brightness, contrast_pct);
+            else if (impl == IMPL_SIMD_ASM)   brightness_contrast_simd(src, dst, width, height, brightness, contrast_pct);
+            else                              autovec_bc(src, dst, width, height, brightness, contrast_pct);
             break;
     }
+}
+
+static int cmp_double(const void *a, const void *b) {
+    double da = *(const double *)a;
+    double db = *(const double *)b;
+    if (da < db) return -1;
+    if (da > db) return 1;
+    return 0;
+}
+
+static double measure_median_ms(FilterType filter, ImplKind impl,
+                                const PGMImage *src, PGMImage *dst,
+                                int brightness, int contrast_pct,
+                                int warmup_runs, int timed_runs,
+                                double *samples_buf) {
+    for (int w = 0; w < warmup_runs; w++) {
+        dispatch_impl(filter, impl, src->data, dst->data,
+                      src->width, src->height, brightness, contrast_pct);
+    }
+
+    for (int i = 0; i < timed_runs; i++) {
+        uint64_t t0 = bench_now_ns();
+        dispatch_impl(filter, impl, src->data, dst->data,
+                      src->width, src->height, brightness, contrast_pct);
+        uint64_t t1 = bench_now_ns();
+        samples_buf[i] = (double)(t1 - t0) / 1e6;
+    }
+
+    qsort(samples_buf, (size_t)timed_runs, sizeof(double), cmp_double);
+    if ((timed_runs & 1) != 0) {
+        return samples_buf[timed_runs / 2];
+    }
+    return 0.5 * (samples_buf[timed_runs / 2 - 1] + samples_buf[timed_runs / 2]);
 }
 
 BenchResult bench_run_filter(FilterType filter, ExecMode mode,
@@ -75,16 +128,16 @@ BenchResult bench_run_filter(FilterType filter, ExecMode mode,
         return res;
     }
 
-    /* Warmup pass to fault pages & warm instruction/data caches */
+    ImplKind impl = (mode == EXEC_SIMD) ? IMPL_SIMD_ASM : IMPL_SCALAR_ASM;
     if (iterations > 1) {
-        dispatch_filter(filter, mode, src->data, dst->data,
-                        src->width, src->height, brightness, contrast_pct);
+        dispatch_impl(filter, impl, src->data, dst->data,
+                      src->width, src->height, brightness, contrast_pct);
     }
 
     uint64_t start = bench_now_ns();
     for (int i = 0; i < iterations; i++) {
-        dispatch_filter(filter, mode, src->data, dst->data,
-                        src->width, src->height, brightness, contrast_pct);
+        dispatch_impl(filter, impl, src->data, dst->data,
+                      src->width, src->height, brightness, contrast_pct);
     }
     uint64_t end = bench_now_ns();
 
@@ -187,7 +240,6 @@ void bench_compare_alignment(int width, int height, int iterations) {
     if (width <= 0 || height <= 0 || iterations <= 0) {
         return;
     }
-    /* Allocate +16 extra bytes so we can test a +1 misaligned offset safely */
     PGMImage *src_pad = pgm_create(width + 16, height, 255);
     PGMImage *dst_pad = pgm_create(width + 16, height, 255);
     if (!src_pad || !dst_pad) {
@@ -201,7 +253,6 @@ void bench_compare_alignment(int width, int height, int iterations) {
         src_pad->data[i] = (uint8_t)(i & 0xFF);
     }
 
-    /* Warmup */
     invert_simd(src_pad->data, dst_pad->data, width, height);
     invert_simd_unaligned(src_pad->data, dst_pad->data, width, height);
     invert_simd_unaligned(src_pad->data + 1, dst_pad->data + 1, width, height);
@@ -238,4 +289,163 @@ void bench_compare_alignment(int width, int height, int iterations) {
 
     pgm_free(src_pad);
     pgm_free(dst_pad);
+}
+
+static PGMImage *build_tiled_image(const PGMImage *tile, int width, int height) {
+    PGMImage *img = pgm_create(width, height, 255);
+    if (!img) {
+        return NULL;
+    }
+    if (tile && tile->data && tile->width > 0 && tile->height > 0) {
+        for (int y = 0; y < height; y++) {
+            int sy = y % tile->height;
+            const uint8_t *srow = tile->data + (size_t)sy * (size_t)tile->width;
+            uint8_t *drow = img->data + (size_t)y * (size_t)width;
+            for (int x = 0; x < width; x += tile->width) {
+                int chunk = width - x;
+                if (chunk > tile->width) {
+                    chunk = tile->width;
+                }
+                memcpy(drow + x, srow, (size_t)chunk);
+            }
+        }
+    } else {
+        for (int y = 0; y < height; y++) {
+            uint8_t *drow = img->data + (size_t)y * (size_t)width;
+            for (int x = 0; x < width; x++) {
+                drow[x] = (uint8_t)((x * 7 + y * 13) & 0xFF);
+            }
+        }
+    }
+    return img;
+}
+
+int bench_phase7_suite(const char *base_pgm_path,
+                       const char *csv_path,
+                       int brightness, int contrast_pct,
+                       int warmup_runs, int timed_runs) {
+    if (warmup_runs < 0 || timed_runs <= 0) {
+        return -1;
+    }
+
+    static const int kSizes[] = {512, 2048, 4096};
+    static const struct {
+        FilterType type;
+        const char *name;
+    } kFilters[] = {
+        {FILTER_INVERT,              "Inversion"},
+        {FILTER_BRIGHTNESS_CONTRAST, "BrightnessContrast"},
+        {FILTER_GAUSSIAN,            "Gaussian"},
+        {FILTER_SHARPEN,             "Sharpening"},
+        {FILTER_SOBEL,               "Sobel"}
+    };
+
+    double *samples = (double *)malloc((size_t)timed_runs * sizeof(double));
+    if (!samples) {
+        fprintf(stderr, "bench_phase7_suite: failed to allocate timing buffer\n");
+        return -1;
+    }
+
+    PGMImage *base = base_pgm_path ? pgm_load(base_pgm_path) : NULL;
+    FILE *csv = NULL;
+    if (csv_path) {
+        csv = fopen(csv_path, "w");
+        if (!csv) {
+            fprintf(stderr, "bench_phase7_suite: failed to open CSV '%s'\n", csv_path);
+            pgm_free(base);
+            free(samples);
+            return -1;
+        }
+        fprintf(csv,
+                "size,width,height,filter,scalar_c_ms,scalar_asm_ms,simd_asm_ms,"
+                "autovec_c_ms,speedup_vs_scalar_asm,speedup_vs_scalar_c,"
+                "simd_mp_per_sec,max_diff\n");
+    }
+
+    printf("=== Phase 7 Median Benchmark (warmup=%d, runs=%d, b=%d, c=%d%%) ===\n",
+           warmup_runs, timed_runs, brightness, contrast_pct);
+
+    for (size_t s = 0; s < sizeof(kSizes) / sizeof(kSizes[0]); s++) {
+        int dim = kSizes[s];
+        PGMImage *src = build_tiled_image(base, dim, dim);
+        PGMImage *dst_c = pgm_create(dim, dim, 255);
+        PGMImage *dst_sa = pgm_create(dim, dim, 255);
+        PGMImage *dst_va = pgm_create(dim, dim, 255);
+        PGMImage *dst_av = pgm_create(dim, dim, 255);
+
+        if (!src || !dst_c || !dst_sa || !dst_va || !dst_av) {
+            fprintf(stderr, "bench_phase7_suite: allocation failed for %dx%d\n", dim, dim);
+            pgm_free(src);
+            pgm_free(dst_c);
+            pgm_free(dst_sa);
+            pgm_free(dst_va);
+            pgm_free(dst_av);
+            if (csv) fclose(csv);
+            pgm_free(base);
+            free(samples);
+            return -1;
+        }
+
+        double mp = ((double)dim * (double)dim) / 1e6;
+        printf("\n--- Image Size: %dx%d (%.2f MP) ---\n", dim, dim, mp);
+        printf("%-18s | %9s | %10s | %9s | %10s | %9s | %8s\n",
+               "Filter", "ScalarC", "ScalarASM", "SIMD_ASM", "AutoVecC",
+               "vsAsmSpd", "MaxDiff");
+        printf("-------------------+-----------+------------+-----------+------------+-----------+---------\n");
+
+        for (size_t f = 0; f < sizeof(kFilters) / sizeof(kFilters[0]); f++) {
+            FilterType ft = kFilters[f].type;
+            double ms_sc = measure_median_ms(ft, IMPL_SCALAR_C, src, dst_c,
+                                             brightness, contrast_pct,
+                                             warmup_runs, timed_runs, samples);
+            double ms_sa = measure_median_ms(ft, IMPL_SCALAR_ASM, src, dst_sa,
+                                             brightness, contrast_pct,
+                                             warmup_runs, timed_runs, samples);
+            double ms_va = measure_median_ms(ft, IMPL_SIMD_ASM, src, dst_va,
+                                             brightness, contrast_pct,
+                                             warmup_runs, timed_runs, samples);
+            double ms_av = measure_median_ms(ft, IMPL_AUTOVEC_C, src, dst_av,
+                                             brightness, contrast_pct,
+                                             warmup_runs, timed_runs, samples);
+
+            int d1 = 0, d2 = 0, d3 = 0;
+            size_t m1 = 0, m2 = 0, m3 = 0;
+            pgm_diff(dst_c, dst_sa, &d1, &m1);
+            pgm_diff(dst_c, dst_va, &d2, &m2);
+            pgm_diff(dst_c, dst_av, &d3, &m3);
+            int max_diff = d1;
+            if (d2 > max_diff) max_diff = d2;
+            if (d3 > max_diff) max_diff = d3;
+
+            double spd_asm = (ms_va > 0.0) ? (ms_sa / ms_va) : 0.0;
+            double spd_c   = (ms_va > 0.0) ? (ms_sc / ms_va) : 0.0;
+            double mp_s    = (ms_va > 0.0) ? (mp / (ms_va / 1000.0)) : 0.0;
+
+            printf("%-18s | %7.3fms | %8.3fms | %7.3fms | %8.3fms | %8.2fx | %7d\n",
+                   kFilters[f].name, ms_sc, ms_sa, ms_va, ms_av, spd_asm, max_diff);
+
+            if (csv) {
+                fprintf(csv,
+                        "%dx%d,%d,%d,%s,%.6f,%.6f,%.6f,%.6f,%.4f,%.4f,%.2f,%d\n",
+                        dim, dim, dim, dim, kFilters[f].name,
+                        ms_sc, ms_sa, ms_va, ms_av,
+                        spd_asm, spd_c, mp_s, max_diff);
+            }
+        }
+
+        pgm_free(src);
+        pgm_free(dst_c);
+        pgm_free(dst_sa);
+        pgm_free(dst_va);
+        pgm_free(dst_av);
+    }
+
+    if (csv) {
+        fclose(csv);
+        printf("\nExported CSV results to: %s\n", csv_path);
+    }
+
+    pgm_free(base);
+    free(samples);
+    return 0;
 }

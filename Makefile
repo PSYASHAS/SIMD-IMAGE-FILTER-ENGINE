@@ -29,7 +29,7 @@ BUILD_DIR := build
 TARGET    := simd_filter$(EXE_EXT)
 TEST_BIN  := test_runner$(EXE_EXT)
 
-C_LIB_SRCS := src/pgm.c src/bench.c src/ref_filters.c
+C_LIB_SRCS := src/pgm.c src/bench.c src/ref_filters.c src/c_autovec.c
 ASM_SRCS   := $(wildcard src/*.asm)
 
 C_LIB_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(C_LIB_SRCS))
@@ -37,7 +37,7 @@ ASM_OBJS   := $(patsubst src/%.asm,$(BUILD_DIR)/%.asm.o,$(ASM_SRCS))
 MAIN_OBJ   := $(BUILD_DIR)/main.o
 TEST_OBJ   := $(BUILD_DIR)/test_runner.o
 
-.PHONY: all debug test clean help
+.PHONY: all debug test bench clean help
 
 all: $(TARGET)
 
@@ -47,6 +47,14 @@ debug: clean all $(TEST_BIN)
 
 $(BUILD_DIR):
 	$(MKDIR_P) $(BUILD_DIR)
+
+# True scalar C baseline: disable GCC auto-vectorization so ref_* stays scalar
+$(BUILD_DIR)/ref_filters.o: src/ref_filters.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -fno-tree-vectorize -c $< -o $@
+
+# Bonus GCC auto-vectorized C comparison (-O3 with -ftree-vectorize)
+$(BUILD_DIR)/c_autovec.o: src/c_autovec.c | $(BUILD_DIR)
+	$(CC) -Wall -Wextra -Werror -O3 -msse2 -ftree-vectorize -std=c11 -Iinclude -c $< -o $@
 
 $(BUILD_DIR)/%.o: src/%.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -66,12 +74,17 @@ $(TEST_BIN): $(TEST_OBJ) $(C_LIB_OBJS) $(ASM_OBJS)
 test: $(TEST_BIN)
 	./$(TEST_BIN)
 
+bench: $(TARGET)
+	$(MKDIR_P) benchmarks
+	./$(TARGET) --bench-csv benchmarks/benchmark_results.csv -n 25
+
 clean:
 	$(RM_RF) $(BUILD_DIR) $(TARGET) $(TEST_BIN) output/_test_*.pgm
 
 help:
 	@echo "Targets:"
 	@echo "  all    - Build $(TARGET) (default)"
-	@echo "  debug  - Build with DWARF debug symbols for gdb"
-	@echo "  test   - Build and run Phase 0 test suite"
+	@echo "  debug  - Build with DWARF/CV8 debug symbols for gdb"
+	@echo "  test   - Build and run full byte-exact verification suite"
+	@echo "  bench  - Run 512/2048/4096 median benchmark & export CSV"
 	@echo "  clean  - Remove build artifacts"

@@ -71,6 +71,7 @@ static void print_usage(const char *prog) {
     printf("  %s                          Interactive menu mode\n", prog);
     printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [-m scalar|simd|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-all -i <in.pgm> [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --bench-csv <out.csv> [-i <tile.pgm>] [-n runs] [-w warmup] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-align [-n iters]\n", prog);
     printf("  %s --copy -i <in.pgm> -o <out.pgm>\n", prog);
 }
@@ -237,6 +238,7 @@ int main(int argc, char **argv) {
 
     const char *input_path = NULL;
     const char *output_path = NULL;
+    const char *bench_csv_path = NULL;
     int filter_id = 1;
     ExecMode mode = EXEC_SIMD;
     int compare_both = 0;
@@ -244,7 +246,8 @@ int main(int argc, char **argv) {
     int copy_only = 0;
     int bench_all = 0;
     int bench_align = 0;
-    int iters = 10;
+    int iters = 25;
+    int warmup = 5;
     int brightness = 20;
     int contrast_pct = 120;
 
@@ -258,6 +261,13 @@ int main(int argc, char **argv) {
             bench_all = 1;
         } else if (strcmp(argv[i], "--bench-align") == 0) {
             bench_align = 1;
+        } else if (strcmp(argv[i], "--bench-csv") == 0 && i + 1 < argc) {
+            bench_csv_path = argv[++i];
+        } else if ((strcmp(argv[i], "-w") == 0 || strcmp(argv[i], "--warmup") == 0) && i + 1 < argc) {
+            if (parse_int_strict(argv[++i], 0, 1000, &warmup) != 0) {
+                fprintf(stderr, "Invalid warmup count '%s'\n", argv[i]);
+                return 1;
+            }
         } else if ((strcmp(argv[i], "-i") == 0 || strcmp(argv[i], "--input") == 0) && i + 1 < argc) {
             input_path = argv[++i];
         } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
@@ -318,6 +328,12 @@ int main(int argc, char **argv) {
             output_path = "output/copy.pgm";
         }
         return run_copy_roundtrip(input_path, output_path);
+    }
+
+    if (bench_csv_path) {
+        const char *tile = input_path ? input_path : "tests/images/photo_real_512x512.pgm";
+        return (bench_phase7_suite(tile, bench_csv_path,
+                                   brightness, contrast_pct, warmup, iters) == 0) ? 0 : 1;
     }
 
     if (bench_align) {

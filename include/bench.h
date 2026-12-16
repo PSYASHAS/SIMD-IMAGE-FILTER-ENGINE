@@ -47,6 +47,17 @@ void bench_all_filters(const PGMImage *src,
  */
 void bench_compare_alignment(int width, int height, int iterations);
 
+/**
+ * Run Phase 7 multi-size benchmark (512^2, 2048^2, 4096^2) comparing:
+ *   Scalar C (-O2 -fno-tree-vectorize), Scalar ASM, SSE2 SIMD ASM, and
+ *   GCC Auto-Vec C (-O3), discarding warmup runs and reporting median ms.
+ * Exports results to csv_path (if non-NULL). Returns 0 on success, -1 on error.
+ */
+int bench_phase7_suite(const char *base_pgm_path,
+                       const char *csv_path,
+                       int brightness, int contrast_pct,
+                       int warmup_runs, int timed_runs);
+
 #ifdef __cplusplus
 }
 #endif
