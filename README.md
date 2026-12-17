@@ -43,13 +43,20 @@ An x86-64 NASM assembly image-processing engine paired with a C11 driver for bin
 │   ├── ref/             # Reference outputs for automated verification
 │   └── test_runner.c    # Byte-exact ASM vs C reference & I/O verification suite
 ├── scripts/
+│   ├── demo.sh
+│   ├── generate_deliverables.py
 │   ├── generate_test_pgms.py
 │   ├── plot_benchmarks.py
 │   └── setup_ubuntu.sh
+├── docs/
+│   ├── REPORT.md        # Final project report (block diagram, flowchart, results)
+│   ├── GDB_WALKTHROUGH.md # Live GDB GPR & XMM register inspection walkthrough
+│   └── images/          # Before/after filter comparison PNGs
 ├── benchmarks/
 │   ├── benchmark_results.csv
 │   ├── speedup_per_filter.png
-│   └── execution_time_comparison.png
+│   ├── execution_time_comparison.png
+│   └── avx2_vs_sse2_512.png
 ├── output/
 └── Makefile
 ```
@@ -136,6 +143,23 @@ Generate a C reference output:
 
 ![Speedup per filter](benchmarks/speedup_per_filter.png)
 ![Execution time comparison](benchmarks/execution_time_comparison.png)
+![Scalar vs SSE2 vs AVX2](benchmarks/avx2_vs_sse2_512.png)
+
+---
+
+## Deliverables & Visual Showcase
+
+- **Final Project Report (with System Block Diagram & Flowchart)**: [docs/REPORT.md](docs/REPORT.md)
+- **Live GDB Register Walkthrough (`invert_simd` & `sobel_simd`)**: [docs/GDB_WALKTHROUGH.md](docs/GDB_WALKTHROUGH.md)
+- **One-Command Demo Script (Ubuntu / WSL2)**:
+  ```bash
+  chmod +x scripts/demo.sh && ./scripts/demo.sh
+  ```
+
+### Before & After Filter Outputs
+![All Filters Showcase](docs/images/all_filters_grid.png)
+
+- [Inversion](docs/images/compare_invert.png) | [Sobel Edge Detection](docs/images/compare_sobel.png) | [Gaussian Smoothing (Noisy)](docs/images/compare_gaussian.png) | [Sharpening](docs/images/compare_sharpen.png) | [Brightness / Contrast](docs/images/compare_brightness_contrast.png)
 
 ### `movdqa` vs `movdqu` Alignment Comparison (Ubuntu WSL2 `elf64`, 200 iters)
 
