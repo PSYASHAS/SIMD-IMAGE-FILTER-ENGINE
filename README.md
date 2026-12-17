@@ -32,11 +32,12 @@ An x86-64 NASM assembly image-processing engine paired with a C11 driver for bin
 │   ├── pgm.c            # Strict PGM (P5) parser, writer, and pixel diff
 │   ├── bench.c          # Scalar vs SIMD benchmark runner (clock_gettime / QPC)
 │   ├── ref_filters.c    # Ground-truth C reference implementations
-│   ├── invert.asm       # Scalar + SSE2 pixel inversion
-│   ├── brightness.asm   # Scalar + SSE2 brightness/contrast
+│   ├── invert.asm       # Scalar + 4x-unrolled SSE2 pixel inversion
+│   ├── brightness.asm   # Scalar + 4x-unrolled SSE2 brightness/contrast
 │   ├── sobel.asm        # Scalar + SSE2 3x3 Sobel edge detection
-│   ├── gaussian.asm     # Scalar + SSE2 3x3 Gaussian smoothing
-│   └── sharpen.asm      # Scalar + SSE2 3x3 sharpening
+│   ├── gaussian.asm     # Scalar + 2x-unrolled SSE2 3x3 Gaussian smoothing
+│   ├── sharpen.asm      # Scalar + 2x-unrolled SSE2 3x3 sharpening
+│   └── avx2_filters.asm # Runtime CPUID check + 256-bit AVX2 variants for all 5 filters
 ├── tests/
 │   ├── images/          # Gradient, checkerboard, noisy, real photo, odd/border PGMs
 │   ├── ref/             # Reference outputs for automated verification
@@ -72,14 +73,19 @@ make debug    # Build with DWARF (Linux) / CV8 (Windows) debug symbols for gdb
 
 ### Usage
 
-Interactive menu (`1–6`, including Brightness/Contrast prompts and `Benchmark All`):
+Interactive menu (`1–9`, `0` to exit — includes runtime Scalar / SSE2 / AVX2 / Compare toggle and Apply-All batch mode):
 ```bash
 ./simd_filter
 ```
 
-Single filter & comparison:
+Single filter & comparison (supports `-m scalar|simd|avx2|both|ref`):
 ```bash
 ./simd_filter -i tests/images/photo_real_512x512.pgm -f 2 -m both -n 200 -o output/sobel.pgm
+```
+
+Apply all 5 filters in batch (`inverted.pgm`, `sobel.pgm`, `blurred.pgm`, `sharpened.pgm`, `adjusted.pgm`):
+```bash
+./simd_filter --apply-all -i tests/images/photo_real_512x512.pgm -m avx2 -n 50
 ```
 
 Benchmark all 5 filters on an image (quick average):

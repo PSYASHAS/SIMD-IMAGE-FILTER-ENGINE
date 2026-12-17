@@ -9,6 +9,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef enum {
+    RUN_SCALAR = 0,
+    RUN_SIMD = 1,
+    RUN_AVX2 = 2,
+    RUN_BOTH = 3,
+    RUN_REF = 4
+} RunSelection;
+
 static const char *filter_name(FilterType f) {
     switch (f) {
         case FILTER_INVERT:              return "Inversion";
@@ -31,6 +39,17 @@ static const char *default_output_path(FilterType f) {
     }
 }
 
+static const char *run_selection_name(RunSelection sel) {
+    switch (sel) {
+        case RUN_SCALAR: return "Scalar ASM";
+        case RUN_SIMD:   return "SIMD (SSE2)";
+        case RUN_AVX2:   return cpu_supports_avx2() ? "SIMD (AVX2)" : "SIMD (AVX2 -> SSE2 fallback)";
+        case RUN_BOTH:   return "Compare All (Scalar + SSE2/AVX2)";
+        case RUN_REF:    return "C Reference";
+        default:         return "Unknown";
+    }
+}
+
 static int parse_int_strict(const char *s, int min_v, int max_v, int *out_v) {
     if (!s || s[0] == '\0') {
         return -1;
@@ -45,31 +64,42 @@ static int parse_int_strict(const char *s, int min_v, int max_v, int *out_v) {
     return 0;
 }
 
-static void read_line_trimmed(char *buf, size_t size) {
+static int read_line_trimmed(char *buf, size_t size) {
     if (!fgets(buf, (int)size, stdin)) {
         buf[0] = '\0';
-        return;
+        return 0;
     }
     size_t len = strlen(buf);
     while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r')) {
         buf[--len] = '\0';
     }
+    return 1;
 }
 
-static void print_menu(void) {
+static void print_menu(RunSelection sel, const char *input_path) {
+    printf("\n==============================================\n");
     printf("SIMD IMAGE FILTER ENGINE\n");
-    printf("1. Inversion\n");
-    printf("2. Sobel Edge Detection\n");
-    printf("3. Gaussian Smoothing\n");
-    printf("4. Sharpening\n");
-    printf("5. Brightness / Contrast\n");
-    printf("6. Benchmark All Filters\n");
+    printf("Input: %s\n", input_path);
+    printf("Mode : %s\n", run_selection_name(sel));
+    printf("----------------------------------------------\n");
+    printf("1. Inversion               (-> output/inverted.pgm)\n");
+    printf("2. Sobel Edge Detection    (-> output/sobel.pgm)\n");
+    printf("3. Gaussian Smoothing      (-> output/blurred.pgm)\n");
+    printf("4. Sharpening              (-> output/sharpened.pgm)\n");
+    printf("5. Brightness / Contrast   (-> output/adjusted.pgm)\n");
+    printf("6. Apply All Filters Batch (-> output/*.pgm)\n");
+    printf("7. Benchmark All Filters\n");
+    printf("8. Toggle Execution Mode   (Scalar / SSE2 / AVX2 / Compare)\n");
+    printf("9. Change Input PGM Path\n");
+    printf("0. Exit\n");
+    printf("==============================================\n");
 }
 
 static void print_usage(const char *prog) {
     printf("Usage:\n");
     printf("  %s                          Interactive menu mode\n", prog);
-    printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [-m scalar|simd|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [-m scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --apply-all -i <in.pgm> [-m scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-all -i <in.pgm> [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-csv <out.csv> [-i <tile.pgm>] [-n runs] [-w warmup] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-align [-n iters]\n", prog);
@@ -98,7 +128,7 @@ static void run_ref_filter(FilterType filter, const PGMImage *src, PGMImage *dst
 }
 
 static int run_once(const char *input_path, const char *output_path,
-                    FilterType filter, ExecMode mode, int compare_both, int ref_only,
+                    FilterType filter, RunSelection sel,
                     int brightness, int contrast_pct, int iters) {
     PGMImage *src = pgm_load(input_path);
     if (!src) {
@@ -115,19 +145,23 @@ static int run_once(const char *input_path, const char *output_path,
     printf("Filter: %s\n", filter_name(filter));
     printf("Input: %s (%d x %d)\n", input_path, src->width, src->height);
 
-    if (ref_only) {
+    if (sel == RUN_REF) {
         uint64_t t0 = bench_now_ns();
         run_ref_filter(filter, src, dst, brightness, contrast_pct);
         uint64_t t1 = bench_now_ns();
         printf("Mode: C Reference\n");
         printf("Execution time: %.4f ms\n", (double)(t1 - t0) / 1e6);
-    } else if (compare_both) {
+    } else if (sel == RUN_BOTH) {
         bench_compare_filter(filter, src, brightness, contrast_pct, iters);
-        bench_run_filter(filter, EXEC_SIMD, src, dst, brightness, contrast_pct, 1);
+        ExecMode save_mode = cpu_supports_avx2() ? EXEC_AVX2 : EXEC_SIMD;
+        bench_run_filter(filter, save_mode, src, dst, brightness, contrast_pct, 1);
     } else {
-        BenchResult r = bench_run_filter(filter, mode, src, dst,
+        ExecMode em = EXEC_SIMD;
+        if (sel == RUN_SCALAR) em = EXEC_SCALAR;
+        else if (sel == RUN_AVX2) em = EXEC_AVX2;
+        BenchResult r = bench_run_filter(filter, em, src, dst,
                                          brightness, contrast_pct, iters);
-        printf("Mode: %s\n", mode == EXEC_SIMD ? "SIMD (SSE2)" : "Scalar");
+        printf("Mode: %s\n", run_selection_name(sel));
         printf("Execution time: %.4f ms (%.2f MP/s)\n", r.elapsed_ms, r.megapixels_per_sec);
     }
 
@@ -139,6 +173,59 @@ static int run_once(const char *input_path, const char *output_path,
 
     printf("Processing completed.\n");
     printf("Output: %s\n", output_path);
+
+    pgm_free(dst);
+    pgm_free(src);
+    return 0;
+}
+
+static int run_apply_all(const char *input_path, RunSelection sel,
+                         int brightness, int contrast_pct, int iters) {
+    PGMImage *src = pgm_load(input_path);
+    if (!src) {
+        return 1;
+    }
+    PGMImage *dst = pgm_create(src->width, src->height, src->maxval);
+    if (!dst) {
+        fprintf(stderr, "Failed to allocate destination buffer\n");
+        pgm_free(src);
+        return 1;
+    }
+
+    printf("=== Batch Apply All Filters (%s, %dx%d, %s) ===\n",
+           input_path, src->width, src->height, run_selection_name(sel));
+
+    double total_ms = 0.0;
+    for (int f = FILTER_INVERT; f <= FILTER_BRIGHTNESS_CONTRAST; f++) {
+        FilterType ft = (FilterType)f;
+        const char *out_path = default_output_path(ft);
+        double elapsed_ms = 0.0;
+
+        if (sel == RUN_REF) {
+            uint64_t t0 = bench_now_ns();
+            run_ref_filter(ft, src, dst, brightness, contrast_pct);
+            uint64_t t1 = bench_now_ns();
+            elapsed_ms = (double)(t1 - t0) / 1e6;
+        } else {
+            ExecMode em = EXEC_SIMD;
+            if (sel == RUN_SCALAR) em = EXEC_SCALAR;
+            else if (sel == RUN_AVX2 || sel == RUN_BOTH) {
+                em = cpu_supports_avx2() ? EXEC_AVX2 : EXEC_SIMD;
+            }
+            BenchResult r = bench_run_filter(ft, em, src, dst,
+                                             brightness, contrast_pct, iters);
+            elapsed_ms = r.elapsed_ms;
+        }
+
+        if (pgm_save(out_path, dst) != 0) {
+            pgm_free(dst);
+            pgm_free(src);
+            return 1;
+        }
+        total_ms += elapsed_ms;
+        printf("  %-22s -> %-22s (%.4f ms)\n", filter_name(ft), out_path, elapsed_ms);
+    }
+    printf("Batch completed (sum of filter medians/avgs: %.4f ms).\n", total_ms);
 
     pgm_free(dst);
     pgm_free(src);
@@ -182,53 +269,81 @@ static int run_copy_roundtrip(const char *input_path, const char *output_path) {
 static int run_interactive(void) {
     char input_path[512] = "tests/images/photo_real_512x512.pgm";
     char line[512];
-    int choice = 0;
-
-    print_menu();
-    printf("Select filter [1-6]: ");
-    read_line_trimmed(line, sizeof(line));
-    if (parse_int_strict(line, 1, 6, &choice) != 0) {
-        fprintf(stderr, "Invalid filter selection.\n");
-        return 1;
-    }
-
-    printf("Input PGM path [default: %s]: ", input_path);
-    read_line_trimmed(line, sizeof(line));
-    if (line[0] != '\0') {
-        snprintf(input_path, sizeof(input_path), "%s", line);
-    }
-
+    RunSelection sel = RUN_BOTH;
     int brightness = 20;
     int contrast_pct = 120;
-    if (choice == FILTER_BRIGHTNESS_CONTRAST || choice == 6) {
-        printf("Brightness delta [-255..255, default: %d]: ", brightness);
-        read_line_trimmed(line, sizeof(line));
-        if (line[0] != '\0' && parse_int_strict(line, -255, 255, &brightness) != 0) {
-            fprintf(stderr, "Invalid brightness delta.\n");
-            return 1;
+
+    for (;;) {
+        int choice = -1;
+        print_menu(sel, input_path);
+        printf("Select option [0-9]: ");
+        if (!read_line_trimmed(line, sizeof(line))) {
+            return 0; /* clean exit on EOF */
+        }
+        if (parse_int_strict(line, 0, 9, &choice) != 0) {
+            fprintf(stderr, "Invalid selection '%s' (enter 0..9).\n", line);
+            continue;
+        }
+        if (choice == 0) {
+            printf("Exiting SIMD Image Filter Engine.\n");
+            return 0;
+        }
+        if (choice == 8) {
+            if (sel == RUN_BOTH)        sel = RUN_SCALAR;
+            else if (sel == RUN_SCALAR) sel = RUN_SIMD;
+            else if (sel == RUN_SIMD)   sel = cpu_supports_avx2() ? RUN_AVX2 : RUN_BOTH;
+            else                        sel = RUN_BOTH;
+            printf("Execution mode set to: %s\n", run_selection_name(sel));
+            continue;
+        }
+        if (choice == 9) {
+            printf("New input PGM path [current: %s]: ", input_path);
+            if (!read_line_trimmed(line, sizeof(line))) {
+                return 0;
+            }
+            if (line[0] != '\0') {
+                snprintf(input_path, sizeof(input_path), "%s", line);
+            }
+            continue;
         }
 
-        printf("Contrast percentage [0..255, default: %d]: ", contrast_pct);
-        read_line_trimmed(line, sizeof(line));
-        if (line[0] != '\0' && parse_int_strict(line, 0, 255, &contrast_pct) != 0) {
-            fprintf(stderr, "Invalid contrast percentage.\n");
-            return 1;
+        if (choice == FILTER_BRIGHTNESS_CONTRAST || choice == 6 || choice == 7) {
+            printf("Brightness delta [-255..255, default: %d]: ", brightness);
+            if (!read_line_trimmed(line, sizeof(line))) {
+                return 0;
+            }
+            if (line[0] != '\0' && parse_int_strict(line, -255, 255, &brightness) != 0) {
+                fprintf(stderr, "Invalid brightness delta.\n");
+                continue;
+            }
+
+            printf("Contrast percentage [0..255, default: %d]: ", contrast_pct);
+            if (!read_line_trimmed(line, sizeof(line))) {
+                return 0;
+            }
+            if (line[0] != '\0' && parse_int_strict(line, 0, 255, &contrast_pct) != 0) {
+                fprintf(stderr, "Invalid contrast percentage.\n");
+                continue;
+            }
         }
+
+        if (choice == 6) {
+            run_apply_all(input_path, sel, brightness, contrast_pct, 50);
+            continue;
+        }
+        if (choice == 7) {
+            PGMImage *src = pgm_load(input_path);
+            if (src) {
+                bench_all_filters(src, brightness, contrast_pct, 100);
+                pgm_free(src);
+            }
+            continue;
+        }
+
+        FilterType filter = (FilterType)choice;
+        run_once(input_path, default_output_path(filter), filter, sel,
+                 brightness, contrast_pct, 50);
     }
-
-    if (choice == 6) {
-        PGMImage *src = pgm_load(input_path);
-        if (!src) {
-            return 1;
-        }
-        bench_all_filters(src, brightness, contrast_pct, 100);
-        pgm_free(src);
-        return 0;
-    }
-
-    FilterType filter = (FilterType)choice;
-    return run_once(input_path, default_output_path(filter), filter,
-                    EXEC_SIMD, 1, 0, brightness, contrast_pct, 50);
 }
 
 int main(int argc, char **argv) {
@@ -240,10 +355,9 @@ int main(int argc, char **argv) {
     const char *output_path = NULL;
     const char *bench_csv_path = NULL;
     int filter_id = 1;
-    ExecMode mode = EXEC_SIMD;
-    int compare_both = 0;
-    int ref_only = 0;
+    RunSelection sel = RUN_SIMD;
     int copy_only = 0;
+    int apply_all = 0;
     int bench_all = 0;
     int bench_align = 0;
     int iters = 25;
@@ -257,6 +371,8 @@ int main(int argc, char **argv) {
             return 0;
         } else if (strcmp(argv[i], "--copy") == 0) {
             copy_only = 1;
+        } else if (strcmp(argv[i], "--apply-all") == 0) {
+            apply_all = 1;
         } else if (strcmp(argv[i], "--bench-all") == 0) {
             bench_all = 1;
         } else if (strcmp(argv[i], "--bench-align") == 0) {
@@ -294,21 +410,12 @@ int main(int argc, char **argv) {
             }
         } else if ((strcmp(argv[i], "-m") == 0 || strcmp(argv[i], "--mode") == 0) && i + 1 < argc) {
             const char *m = argv[++i];
-            if (strcmp(m, "scalar") == 0) {
-                mode = EXEC_SCALAR;
-                compare_both = 0;
-                ref_only = 0;
-            } else if (strcmp(m, "simd") == 0) {
-                mode = EXEC_SIMD;
-                compare_both = 0;
-                ref_only = 0;
-            } else if (strcmp(m, "both") == 0) {
-                compare_both = 1;
-                ref_only = 0;
-            } else if (strcmp(m, "ref") == 0) {
-                ref_only = 1;
-                compare_both = 0;
-            } else {
+            if (strcmp(m, "scalar") == 0)      sel = RUN_SCALAR;
+            else if (strcmp(m, "simd") == 0)   sel = RUN_SIMD;
+            else if (strcmp(m, "avx2") == 0)   sel = RUN_AVX2;
+            else if (strcmp(m, "both") == 0)   sel = RUN_BOTH;
+            else if (strcmp(m, "ref") == 0)    sel = RUN_REF;
+            else {
                 fprintf(stderr, "Unknown mode '%s'\n", m);
                 return 1;
             }
@@ -342,6 +449,14 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (apply_all) {
+        if (!input_path) {
+            print_usage(argv[0]);
+            return 1;
+        }
+        return run_apply_all(input_path, sel, brightness, contrast_pct, iters);
+    }
+
     if (bench_all) {
         if (!input_path) {
             print_usage(argv[0]);
@@ -366,6 +481,6 @@ int main(int argc, char **argv) {
         output_path = default_output_path(filter);
     }
 
-    return run_once(input_path, output_path, filter, mode, compare_both, ref_only,
+    return run_once(input_path, output_path, filter, sel,
                     brightness, contrast_pct, iters);
 }

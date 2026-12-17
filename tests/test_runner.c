@@ -3,6 +3,7 @@
 #include "pgm.h"
 #include "ref_filters.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -182,24 +183,29 @@ static void run_asm_filter(FilterType filter, ExecMode mode,
                            int w, int h, int brightness, int contrast_pct) {
     switch (filter) {
         case FILTER_INVERT:
-            if (mode == EXEC_SIMD) invert_simd(src, dst, w, h);
-            else                   invert_scalar(src, dst, w, h);
+            if (mode == EXEC_AVX2)      invert_avx2(src, dst, w, h);
+            else if (mode == EXEC_SIMD) invert_simd(src, dst, w, h);
+            else                        invert_scalar(src, dst, w, h);
             break;
         case FILTER_SOBEL:
-            if (mode == EXEC_SIMD) sobel_simd(src, dst, w, h);
-            else                   sobel_scalar(src, dst, w, h);
+            if (mode == EXEC_AVX2)      sobel_avx2(src, dst, w, h);
+            else if (mode == EXEC_SIMD) sobel_simd(src, dst, w, h);
+            else                        sobel_scalar(src, dst, w, h);
             break;
         case FILTER_GAUSSIAN:
-            if (mode == EXEC_SIMD) gaussian_simd(src, dst, w, h);
-            else                   gaussian_scalar(src, dst, w, h);
+            if (mode == EXEC_AVX2)      gaussian_avx2(src, dst, w, h);
+            else if (mode == EXEC_SIMD) gaussian_simd(src, dst, w, h);
+            else                        gaussian_scalar(src, dst, w, h);
             break;
         case FILTER_SHARPEN:
-            if (mode == EXEC_SIMD) sharpen_simd(src, dst, w, h);
-            else                   sharpen_scalar(src, dst, w, h);
+            if (mode == EXEC_AVX2)      sharpen_avx2(src, dst, w, h);
+            else if (mode == EXEC_SIMD) sharpen_simd(src, dst, w, h);
+            else                        sharpen_scalar(src, dst, w, h);
             break;
         case FILTER_BRIGHTNESS_CONTRAST:
-            if (mode == EXEC_SIMD) brightness_contrast_simd(src, dst, w, h, brightness, contrast_pct);
-            else                   brightness_contrast_scalar(src, dst, w, h, brightness, contrast_pct);
+            if (mode == EXEC_AVX2)      brightness_contrast_avx2(src, dst, w, h, brightness, contrast_pct);
+            else if (mode == EXEC_SIMD) brightness_contrast_simd(src, dst, w, h, brightness, contrast_pct);
+            else                        brightness_contrast_scalar(src, dst, w, h, brightness, contrast_pct);
             break;
     }
 }
@@ -210,10 +216,12 @@ static int compare_asm_to_c_reference(const FilterSpec *spec, const PGMImage *sr
     PGMImage *dst_ref = pgm_create(src->width, src->height, src->maxval);
     PGMImage *dst_scalar = pgm_create(src->width, src->height, src->maxval);
     PGMImage *dst_simd = pgm_create(src->width, src->height, src->maxval);
-    if (!dst_ref || !dst_scalar || !dst_simd) {
+    PGMImage *dst_avx2 = cpu_supports_avx2() ? pgm_create(src->width, src->height, src->maxval) : NULL;
+    if (!dst_ref || !dst_scalar || !dst_simd || (cpu_supports_avx2() && !dst_avx2)) {
         pgm_free(dst_ref);
         pgm_free(dst_scalar);
         pgm_free(dst_simd);
+        pgm_free(dst_avx2);
         return 1;
     }
 
@@ -240,10 +248,18 @@ static int compare_asm_to_c_reference(const FilterSpec *spec, const PGMImage *sr
         snprintf(label_sv, sizeof(label_sv), "%s_simd_vs_scalar", spec->name);
         fail += verify_exact(label_sv, dst_simd, dst_scalar);
     }
+    if (check_simd && dst_avx2) {
+        char label_a[64];
+        snprintf(label_a, sizeof(label_a), "%s_avx2_vs_ref", spec->name);
+        run_asm_filter(spec->type, EXEC_AVX2, src->data, dst_avx2->data,
+                       src->width, src->height, brightness, contrast_pct);
+        fail += verify_exact(label_a, dst_avx2, dst_ref);
+    }
 
     pgm_free(dst_ref);
     pgm_free(dst_scalar);
     pgm_free(dst_simd);
+    pgm_free(dst_avx2);
     return fail;
 }
 
@@ -321,15 +337,18 @@ static int test_pgm_parser_edge_cases(void) {
     pgm_free(img);
     remove(tmp_path);
 
-    printf("[TEST] pgm_invalid_inputs (P2, maxval!=255, truncated)... ");
+    printf("[TEST] pgm_invalid_inputs & alloc_failure (empty, P2, maxval!=255, OOM)... ");
     const char *bad_cases[] = {
+        "",
         "P2\n2 2\n255\n0 1 2 3\n",
+        "P5\n",
         "P5\n2 2\n128\n\x00\x01\x02\x03",
+        "P5\n2 2\n256\n\x00\x01\x02\x03",
         "P5\n2 2\n65535\n\x00\x01\x02\x03",
         "P5\n0 2\n255\n",
         "P5\n2 2\n255\n\x00\x01"
     };
-    const size_t bad_lens[] = {21, 15, 17, 11, 13};
+    const size_t bad_lens[] = {0, 21, 3, 15, 15, 17, 11, 13};
     int bad_fail = 0;
     for (size_t i = 0; i < sizeof(bad_cases) / sizeof(bad_cases[0]); i++) {
         if (write_raw_bytes(tmp_path, bad_cases[i], bad_lens[i]) != 0) {
@@ -344,9 +363,15 @@ static int test_pgm_parser_edge_cases(void) {
         }
         remove(tmp_path);
     }
-    if (pgm_load("tests/images/does_not_exist.pgm") != NULL) {
-        bad_fail++;
-    }
+    if (pgm_load(NULL) != NULL) bad_fail++;
+    if (pgm_load("") != NULL) bad_fail++;
+    if (pgm_load("tests/images/does_not_exist.pgm") != NULL) bad_fail++;
+    if (pgm_load("tests/images") != NULL) bad_fail++;
+    if (pgm_create(0, 10, 255) != NULL) bad_fail++;
+    if (pgm_create(10, -5, 255) != NULL) bad_fail++;
+    if (pgm_create(10, 10, 128) != NULL) bad_fail++;
+    if (pgm_create(INT_MAX, INT_MAX, 255) != NULL) bad_fail++;
+    if (pgm_create(1000000, 1000000, 255) != NULL) bad_fail++; /* 1 TB OOM */
     if (bad_fail == 0) {
         printf("PASS\n");
     } else {
@@ -509,6 +534,35 @@ int main(int argc, char **argv) {
             failures++;
         }
 
+        /* Verify tiny sub-3x3 rectangular dimensions across all 5 filters (Scalar, SSE2, AVX2) */
+        printf("[TEST] tiny_sub3x3_shapes (1x2, 2x1, 2x2, 1x17, 17x1, 2x19, 19x2)... ");
+        static const int tiny_dims[][2] = {
+            {1, 2}, {2, 1}, {2, 2}, {1, 17}, {17, 1}, {2, 19}, {19, 2}
+        };
+        int tiny_fail = 0;
+        for (size_t td = 0; td < sizeof(tiny_dims) / sizeof(tiny_dims[0]); td++) {
+            int tw = tiny_dims[td][0], th = tiny_dims[td][1];
+            PGMImage *tsrc = pgm_create(tw, th, 255);
+            if (!tsrc) {
+                tiny_fail++;
+                continue;
+            }
+            for (int k = 0; k < tw * th; k++) {
+                tsrc->data[k] = (uint8_t)((k * 37 + 19) & 0xFF);
+            }
+            for (size_t f = 0; f < num_filters; f++) {
+                tiny_fail += compare_asm_to_c_reference(&kFilters[f], tsrc,
+                                                        brightness, contrast_pct, 1, 1);
+            }
+            pgm_free(tsrc);
+        }
+        if (tiny_fail == 0) {
+            printf("PASS\n");
+        } else {
+            printf("FAIL (%d check(s))\n", tiny_fail);
+            failures++;
+        }
+
         /* Verify 16-byte alignment of pgm_create and misaligned (+1) SIMD fallback */
         printf("[TEST] aligned_alloc_and_misaligned_simd... ");
         PGMImage *aln_src = pgm_load("tests/images/odd_31x19.pgm");
@@ -547,7 +601,8 @@ int main(int argc, char **argv) {
         }
 
         /* Verify NULL-pointer and non-positive dimension guards across all ASM routines */
-        printf("[TEST] asm_null_and_empty_guards... ");
+        printf("[TEST] asm_null_and_empty_guards (CPU AVX2=%s)... ",
+               cpu_supports_avx2() ? "YES" : "NO");
         uint8_t dummy = 42;
         invert_scalar(NULL, &dummy, 1, 1);
         invert_simd(&dummy, NULL, 1, 1);
@@ -559,6 +614,13 @@ int main(int argc, char **argv) {
         sharpen_simd(&dummy, &dummy, 0, 0);
         brightness_contrast_scalar(NULL, &dummy, 5, 5, 10, 100);
         brightness_contrast_simd(&dummy, NULL, 5, 5, 10, 100);
+        if (cpu_supports_avx2()) {
+            invert_avx2(NULL, &dummy, 1, 1);
+            sobel_avx2(&dummy, &dummy, 5, 0);
+            gaussian_avx2(NULL, &dummy, -1, 5);
+            sharpen_avx2(&dummy, NULL, 5, 5);
+            brightness_contrast_avx2(NULL, &dummy, 5, 5, 10, 100);
+        }
         if (dummy == 42) {
             printf("PASS\n");
         } else {

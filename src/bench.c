@@ -45,42 +45,51 @@ typedef enum {
     IMPL_SCALAR_C = 0,
     IMPL_SCALAR_ASM = 1,
     IMPL_SIMD_ASM = 2,
-    IMPL_AUTOVEC_C = 3
+    IMPL_AUTOVEC_C = 3,
+    IMPL_AVX2_ASM = 4
 } ImplKind;
 
 static void dispatch_impl(FilterType filter, ImplKind impl,
                           const uint8_t *src, uint8_t *dst,
                           int width, int height,
                           int brightness, int contrast_pct) {
+    if (impl == IMPL_AVX2_ASM && !cpu_supports_avx2()) {
+        impl = IMPL_SIMD_ASM;
+    }
     switch (filter) {
         case FILTER_INVERT:
             if (impl == IMPL_SCALAR_C)       ref_invert(src, dst, width, height);
             else if (impl == IMPL_SCALAR_ASM) invert_scalar(src, dst, width, height);
             else if (impl == IMPL_SIMD_ASM)   invert_simd(src, dst, width, height);
+            else if (impl == IMPL_AVX2_ASM)   invert_avx2(src, dst, width, height);
             else                              autovec_invert(src, dst, width, height);
             break;
         case FILTER_SOBEL:
             if (impl == IMPL_SCALAR_C)       ref_sobel(src, dst, width, height);
             else if (impl == IMPL_SCALAR_ASM) sobel_scalar(src, dst, width, height);
             else if (impl == IMPL_SIMD_ASM)   sobel_simd(src, dst, width, height);
+            else if (impl == IMPL_AVX2_ASM)   sobel_avx2(src, dst, width, height);
             else                              autovec_sobel(src, dst, width, height);
             break;
         case FILTER_GAUSSIAN:
             if (impl == IMPL_SCALAR_C)       ref_gauss(src, dst, width, height);
             else if (impl == IMPL_SCALAR_ASM) gaussian_scalar(src, dst, width, height);
             else if (impl == IMPL_SIMD_ASM)   gaussian_simd(src, dst, width, height);
+            else if (impl == IMPL_AVX2_ASM)   gaussian_avx2(src, dst, width, height);
             else                              autovec_gauss(src, dst, width, height);
             break;
         case FILTER_SHARPEN:
             if (impl == IMPL_SCALAR_C)       ref_sharpen(src, dst, width, height);
             else if (impl == IMPL_SCALAR_ASM) sharpen_scalar(src, dst, width, height);
             else if (impl == IMPL_SIMD_ASM)   sharpen_simd(src, dst, width, height);
+            else if (impl == IMPL_AVX2_ASM)   sharpen_avx2(src, dst, width, height);
             else                              autovec_sharpen(src, dst, width, height);
             break;
         case FILTER_BRIGHTNESS_CONTRAST:
             if (impl == IMPL_SCALAR_C)       ref_bc(src, dst, width, height, brightness, contrast_pct);
             else if (impl == IMPL_SCALAR_ASM) brightness_contrast_scalar(src, dst, width, height, brightness, contrast_pct);
             else if (impl == IMPL_SIMD_ASM)   brightness_contrast_simd(src, dst, width, height, brightness, contrast_pct);
+            else if (impl == IMPL_AVX2_ASM)   brightness_contrast_avx2(src, dst, width, height, brightness, contrast_pct);
             else                              autovec_bc(src, dst, width, height, brightness, contrast_pct);
             break;
     }
@@ -128,7 +137,9 @@ BenchResult bench_run_filter(FilterType filter, ExecMode mode,
         return res;
     }
 
-    ImplKind impl = (mode == EXEC_SIMD) ? IMPL_SIMD_ASM : IMPL_SCALAR_ASM;
+    ImplKind impl = IMPL_SCALAR_ASM;
+    if (mode == EXEC_SIMD) impl = IMPL_SIMD_ASM;
+    else if (mode == EXEC_AVX2) impl = IMPL_AVX2_ASM;
     if (iterations > 1) {
         dispatch_impl(filter, impl, src->data, dst->data,
                       src->width, src->height, brightness, contrast_pct);
@@ -179,9 +190,23 @@ void bench_compare_filter(FilterType filter,
 
     printf("Benchmark (%dx%d, %d iters):\n", src->width, src->height, iterations);
     printf("  Scalar : %.4f ms (%.2f MP/s)\n", s_res.elapsed_ms, s_res.megapixels_per_sec);
-    printf("  SIMD   : %.4f ms (%.2f MP/s)\n", v_res.elapsed_ms, v_res.megapixels_per_sec);
-    printf("  Speedup: %.2fx | Diff: max=%d, mismatches=%zu\n",
-           speedup, max_diff, mismatches);
+    printf("  SSE2   : %.4f ms (%.2f MP/s) | Speedup: %.2fx | Diff: max=%d, mismatches=%zu\n",
+           v_res.elapsed_ms, v_res.megapixels_per_sec, speedup, max_diff, mismatches);
+
+    if (cpu_supports_avx2()) {
+        PGMImage *dst_avx2 = pgm_create(src->width, src->height, src->maxval);
+        if (dst_avx2) {
+            BenchResult a_res = bench_run_filter(filter, EXEC_AVX2, src, dst_avx2,
+                                                 brightness, contrast_pct, iterations);
+            int a_diff = 0;
+            size_t a_mis = 0;
+            pgm_diff(dst_scalar, dst_avx2, &a_diff, &a_mis);
+            double a_spd = (a_res.elapsed_ms > 0.0) ? (s_res.elapsed_ms / a_res.elapsed_ms) : 0.0;
+            printf("  AVX2   : %.4f ms (%.2f MP/s) | Speedup: %.2fx | Diff: max=%d, mismatches=%zu\n",
+                   a_res.elapsed_ms, a_res.megapixels_per_sec, a_spd, a_diff, a_mis);
+            pgm_free(dst_avx2);
+        }
+    }
 
     pgm_free(dst_scalar);
     pgm_free(dst_simd);

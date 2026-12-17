@@ -71,8 +71,13 @@ $(TARGET): $(MAIN_OBJ) $(C_LIB_OBJS) $(ASM_OBJS)
 $(TEST_BIN): $(TEST_OBJ) $(C_LIB_OBJS) $(ASM_OBJS)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
-test: $(TEST_BIN)
+test: $(TARGET) $(TEST_BIN)
 	./$(TEST_BIN)
+	./$(TARGET) --copy -i tests/images/photo_real_512x512.pgm -o output/_test_copy.pgm
+	cmp -s tests/images/photo_real_512x512.pgm output/_test_copy.pgm
+	./$(TARGET) --apply-all -i tests/images/odd_17x13.pgm -m simd -n 1
+	./$(TARGET) --bench-all -i tests/images/odd_17x13.pgm -n 2
+	rm -f output/_test_copy.pgm output/inverted.pgm output/sobel.pgm output/blurred.pgm output/sharpened.pgm output/adjusted.pgm
 
 bench: $(TARGET)
 	$(MKDIR_P) benchmarks
