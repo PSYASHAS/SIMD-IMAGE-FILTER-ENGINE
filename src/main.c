@@ -3,6 +3,7 @@
 #include "pgm.h"
 #include "ref_filters.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -74,6 +75,44 @@ static int read_line_trimmed(char *buf, size_t size) {
         buf[--len] = '\0';
     }
     return 1;
+}
+
+static void normalize_input_path(char *dst, size_t dst_size, const char *raw) {
+    if (!raw || dst_size == 0) {
+        return;
+    }
+    while (*raw == ' ' || *raw == '\t') {
+        raw++;
+    }
+    size_t len = strlen(raw);
+    while (len > 0 && (raw[len - 1] == ' ' || raw[len - 1] == '\t')) {
+        len--;
+    }
+    if (len >= 2 && ((raw[0] == '"' && raw[len - 1] == '"') ||
+                     (raw[0] == '\'' && raw[len - 1] == '\''))) {
+        raw++;
+        len -= 2;
+    }
+#ifndef _WIN32
+    if (len >= 3 && isalpha((unsigned char)raw[0]) && raw[1] == ':' &&
+        (raw[2] == '\\' || raw[2] == '/')) {
+        char drive = (char)tolower((unsigned char)raw[0]);
+        int prefix_len = snprintf(dst, dst_size, "/mnt/%c/", drive);
+        if (prefix_len > 0 && (size_t)prefix_len < dst_size) {
+            size_t j = (size_t)prefix_len;
+            for (size_t i = 3; i < len && j + 1 < dst_size; i++) {
+                dst[j++] = (raw[i] == '\\') ? '/' : raw[i];
+            }
+            dst[j] = '\0';
+            return;
+        }
+    }
+#endif
+    if (len >= dst_size) {
+        len = dst_size - 1;
+    }
+    memcpy(dst, raw, len);
+    dst[len] = '\0';
 }
 
 static void print_menu(RunSelection sel, const char *input_path) {
@@ -302,7 +341,7 @@ static int run_interactive(void) {
                 return 0;
             }
             if (line[0] != '\0') {
-                snprintf(input_path, sizeof(input_path), "%s", line);
+                normalize_input_path(input_path, sizeof(input_path), line);
             }
             continue;
         }
