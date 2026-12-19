@@ -33,7 +33,7 @@ BUILD_DIR := build
 TARGET    := simd_filter$(EXE_EXT)
 TEST_BIN  := test_runner$(EXE_EXT)
 
-C_LIB_SRCS := src/pgm.c src/bench.c src/ref_filters.c src/c_autovec.c src/dispatch.c src/mt.c src/pipeline.c src/analyze.c
+C_LIB_SRCS := src/pgm.c src/bench.c src/ref_filters.c src/c_autovec.c src/dispatch.c src/mt.c src/pipeline.c src/analyze.c src/adaptive.c
 ASM_SRCS   := $(wildcard src/*.asm)
 
 C_LIB_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(C_LIB_SRCS))
@@ -92,7 +92,8 @@ test: $(TARGET) $(TEST_BIN)
 	./$(TARGET) --pipeline photo-enhance -i tests/images/odd_17x13.pgm -o output/_test_pipe.pgm --fuse -b 15 -c 120 -n 2
 	./$(TARGET) --pipeline photo-enhance -i tests/images/odd_17x13.pgm -o output/_test_pipe.pgm --fuse-compare -b 15 -c 120 -n 2
 	./$(TARGET) --analyze -i tests/images/photo_real_512x512.pgm
-	rm -f output/_test_copy.pgm output/_test_pipe.pgm output/inverted.pgm output/sobel.pgm output/blurred.pgm output/sharpened.pgm output/adjusted.pgm
+	./$(TARGET) --auto -i tests/images/photo_real_512x512.pgm -o output/_test_auto.pgm
+	rm -f output/_test_copy.pgm output/_test_pipe.pgm output/_test_auto.pgm output/inverted.pgm output/sobel.pgm output/blurred.pgm output/sharpened.pgm output/adjusted.pgm
 
 bench: $(TARGET)
 	$(MKDIR_P) benchmarks

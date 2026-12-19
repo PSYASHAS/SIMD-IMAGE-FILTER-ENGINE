@@ -1,3 +1,4 @@
+#include "adaptive.h"
 #include "analyze.h"
 #include "bench.h"
 #include "filters.h"
@@ -166,6 +167,7 @@ static void print_menu(RunSelection sel, const char *input_path) {
     printf("9. Change Input PGM Path\n");
     printf("10. Run Filter Pipeline    (-> output/pipeline.pgm)\n");
     printf("11. Analyze Image Metrics  (Mean / Contrast / Noise / Sharpness)\n");
+    printf("12. Auto-Enhance Image     (Analyze -> Decide -> Fused MT, -> output/auto.pgm)\n");
     printf("0. Exit\n");
     printf("==============================================\n");
 }
@@ -176,6 +178,7 @@ static void print_usage(const char *prog) {
     printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [--threads N] [--force scalar|sse2|avx2|auto] [-m hybrid|mimd|dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --pipeline <stages|photo-enhance> -i <in.pgm> [-o <out.pgm>] [--fuse | --fuse-compare] [--threads N] [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --analyze -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto]\n", prog);
+    printf("  %s --auto -i <in.pgm> [-o <out.pgm>] [--threads N] [--force scalar|sse2|avx2|auto]\n", prog);
     printf("  %s --apply-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-m hybrid|mimd|dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-csv <out.csv> [--threads N] [--force scalar|sse2|avx2|auto] [-i <tile.pgm>] [-n runs] [-w warmup] [-b delta] [-c pct]\n", prog);
@@ -454,6 +457,51 @@ static int run_analyze_once(const char *input_path, int nthreads) {
     return 0;
 }
 
+static int run_auto_once(const char *input_path, const char *output_path, int nthreads) {
+    PGMImage *src = pgm_load(input_path);
+    if (!src) {
+        return 1;
+    }
+    PGMImage *dst = pgm_create(src->width, src->height, src->maxval);
+    if (!dst) {
+        fprintf(stderr, "Failed to allocate destination buffer\n");
+        pgm_free(src);
+        return 1;
+    }
+
+    AdaptiveDecision decision;
+    PipelineStats pstats;
+    uint64_t t0 = bench_now_ns();
+    int rc = adaptive_run(src, dst, nthreads, 1, &decision, &pstats);
+    uint64_t t1 = bench_now_ns();
+    if (rc != 0) {
+        fprintf(stderr, "Adaptive enhancement failed\n");
+        pgm_free(dst);
+        pgm_free(src);
+        return 1;
+    }
+
+    printf("Input: %s (%d x %d) | Dispatch: %s | Threads: %d\n",
+           input_path, src->width, src->height,
+           g_filter_dispatch.active_name, nthreads);
+    analyze_print_stats("measured", &decision.stats);
+    adaptive_print_decision(&decision);
+    printf("Execution: [%s] | Memory R/W passes: %d (%d sweeps) | Total time: %.4f ms\n",
+           pstats.plan_desc, pstats.memory_rw_passes, pstats.fused_passes,
+           (double)(t1 - t0) / 1e6);
+
+    if (pgm_save(output_path, dst) != 0) {
+        pgm_free(dst);
+        pgm_free(src);
+        return 1;
+    }
+    printf("Output: %s\n", output_path);
+
+    pgm_free(dst);
+    pgm_free(src);
+    return 0;
+}
+
 static int run_interactive(void) {
     char input_path[512] = "tests/images/photo_real_512x512.pgm";
     char line[512];
@@ -464,12 +512,12 @@ static int run_interactive(void) {
     for (;;) {
         int choice = -1;
         print_menu(sel, input_path);
-        printf("Select option [0-11]: ");
+        printf("Select option [0-12]: ");
         if (!read_line_trimmed(line, sizeof(line))) {
             return 0; /* clean exit on EOF */
         }
-        if (parse_int_strict(line, 0, 11, &choice) != 0) {
-            fprintf(stderr, "Invalid selection '%s' (enter 0..11).\n", line);
+        if (parse_int_strict(line, 0, 12, &choice) != 0) {
+            fprintf(stderr, "Invalid selection '%s' (enter 0..12).\n", line);
             continue;
         }
         if (choice == 0) {
@@ -559,6 +607,12 @@ static int run_interactive(void) {
             run_analyze_once(input_path, nt);
             continue;
         }
+        if (choice == 12) {
+            int nt = (sel == RUN_SCALAR || sel == RUN_SIMD || sel == RUN_AVX2 || sel == RUN_DISPATCH)
+                     ? 1 : mt_get_default_threads();
+            run_auto_once(input_path, "output/auto.pgm", nt);
+            continue;
+        }
 
         FilterType filter = (FilterType)choice;
         run_once(input_path, default_output_path(filter), filter, sel,
@@ -589,6 +643,7 @@ int main(int argc, char **argv) {
     int fuse = 0;
     int compare_fuse = 0;
     int analyze_only = 0;
+    int auto_mode = 0;
     int iters = 25;
     int warmup = 5;
     int brightness = 20;
@@ -612,6 +667,8 @@ int main(int argc, char **argv) {
             compare_fuse = 1;
         } else if (strcmp(argv[i], "--analyze") == 0) {
             analyze_only = 1;
+        } else if (strcmp(argv[i], "--auto") == 0) {
+            auto_mode = 1;
         } else if ((strcmp(argv[i], "--pipeline") == 0 || strcmp(argv[i], "--preset") == 0) && i + 1 < argc) {
             pipeline_spec = argv[++i];
         } else if (strcmp(argv[i], "--bench-csv") == 0 && i + 1 < argc) {
@@ -700,6 +757,26 @@ int main(int argc, char **argv) {
             output_path = "output/copy.pgm";
         }
         return run_copy_roundtrip(input_path, output_path);
+    }
+
+    if (auto_mode) {
+        if (!input_path) {
+            print_usage(argv[0]);
+            return 1;
+        }
+        if (sel == RUN_SCALAR)      filter_dispatch_init(SIMD_TIER_SCALAR);
+        else if (sel == RUN_SIMD)   filter_dispatch_init(SIMD_TIER_SSE2);
+        else if (sel == RUN_AVX2)   filter_dispatch_init(SIMD_TIER_AVX2);
+        int nt = (sel == RUN_SCALAR || sel == RUN_SIMD || sel == RUN_AVX2 || sel == RUN_DISPATCH)
+                 ? 1 : mt_get_default_threads();
+        if (requested_threads > 0) {
+            nt = requested_threads;
+        }
+        if (!output_path) {
+            output_path = "output/auto.pgm";
+        }
+        print_dispatch_banner();
+        return run_auto_once(input_path, output_path, nt);
     }
 
     if (analyze_only) {

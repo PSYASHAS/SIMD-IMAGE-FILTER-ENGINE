@@ -1,3 +1,4 @@
+#include "adaptive.h"
 #include "analyze.h"
 #include "bench.h"
 #include "c_autovec.h"
@@ -1290,7 +1291,136 @@ int main(int argc, char **argv) {
             failures++;
         }
 
-        printf("Note: All 5 filters, dispatch, MT, pipelines, fusion & analysis verified.\n");
+        /* Phase 16 Checkpoint: Adaptive Decision Layer (rule ordering, noise guard,
+         * clean passthrough, fused execution parity across dark/bright/low-contrast/noisy/blurry/clean) */
+        printf("[TEST] phase16_adaptive (rules, order, noise guard, end-to-end --auto)... ");
+        int ad_fail = 0;
+
+        /* 1. Unit tests of adaptive_decide rules */
+        {
+            AdaptiveDecision d;
+            ImageStats s_ok = {120.0, 60.0, 3.0, 900.0};
+            if (adaptive_decide(&s_ok, &d) != 0 || d.pipeline.count != 0) ad_fail++;
+
+            ImageStats s_dk = {35.0, 55.0, 3.0, 900.0};
+            if (adaptive_decide(&s_dk, &d) != 0 || !d.apply_brightness || d.brightness_delta <= 0 ||
+                d.apply_denoise || d.apply_sharpen) ad_fail++;
+
+            ImageStats s_br = {210.0, 55.0, 3.0, 900.0};
+            if (adaptive_decide(&s_br, &d) != 0 || !d.apply_brightness || d.brightness_delta >= 0 ||
+                d.apply_denoise || d.apply_sharpen) ad_fail++;
+
+            ImageStats s_lc = {128.0, 25.0, 3.0, 900.0};
+            if (adaptive_decide(&s_lc, &d) != 0 || !d.apply_contrast || d.contrast_pct <= 100 ||
+                d.apply_denoise || d.apply_sharpen) ad_fail++;
+
+            ImageStats s_bl = {128.0, 60.0, 2.0, 150.0};
+            if (adaptive_decide(&s_bl, &d) != 0 || !d.apply_sharpen || d.apply_denoise) ad_fail++;
+
+            /* Never sharpen a noisy image even if sharpness is low */
+            ImageStats s_nb = {128.0, 60.0, 25.0, 150.0};
+            if (adaptive_decide(&s_nb, &d) != 0 || !d.apply_denoise || d.apply_sharpen) ad_fail++;
+
+            /* Ordering: denoise -> brightness -> contrast (and never sharpen when noisy) */
+            ImageStats s_all = {40.0, 25.0, 20.0, 100.0};
+            if (adaptive_decide(&s_all, &d) != 0 || d.pipeline.count != 3 ||
+                d.pipeline.stages[0].filter != FILTER_GAUSSIAN ||
+                d.pipeline.stages[1].filter != FILTER_BRIGHTNESS_CONTRAST ||
+                d.pipeline.stages[2].filter != FILTER_BRIGHTNESS_CONTRAST ||
+                d.apply_sharpen != 0) ad_fail++;
+        }
+
+        /* 2. End-to-end adaptive_run on real & derived test images */
+        {
+            PGMImage *src_clean = pgm_load("tests/images/photo_real_512x512.pgm");
+            PGMImage *src_noisy = pgm_load("tests/images/noisy_256x256.pgm");
+            if (!src_clean || !src_noisy) {
+                ad_fail++;
+            } else {
+                int w = src_clean->width, h = src_clean->height;
+                PGMImage *dark = pgm_create(w, h, 255);
+                PGMImage *bright = pgm_create(w, h, 255);
+                PGMImage *lowc = pgm_create(w, h, 255);
+                PGMImage *blur = pgm_create(w, h, 255);
+                PGMImage *out_f = pgm_create(w, h, 255);
+                PGMImage *out_u = pgm_create(w, h, 255);
+                PGMImage *out_n = pgm_create(src_noisy->width, src_noisy->height, 255);
+
+                if (!dark || !bright || !lowc || !blur || !out_f || !out_u || !out_n) {
+                    ad_fail++;
+                } else {
+                    AdaptiveDecision dc, dd, db, dl, dg, dn;
+                    PipelineStats ps_f, ps_u;
+
+                    /* Clean well-exposed photo: left completely unchanged */
+                    if (adaptive_run(src_clean, out_f, 4, 1, &dc, &ps_f) != 0 ||
+                        dc.pipeline.count != 0 ||
+                        verify_exact("auto_clean_passthrough", out_f, src_clean) != 0) {
+                        ad_fail++;
+                    }
+
+                    /* Dark photo -> brightness boost */
+                    ref_bc(src_clean->data, dark->data, w, h, 0, h, -90, 100);
+                    if (adaptive_run(dark, out_f, 4, 1, &dd, &ps_f) != 0 ||
+                        !dd.apply_brightness || dd.brightness_delta <= 0) {
+                        ad_fail++;
+                    }
+
+                    /* Bright photo -> brightness reduction */
+                    ref_bc(src_clean->data, bright->data, w, h, 0, h, +90, 100);
+                    if (adaptive_run(bright, out_f, 4, 1, &db, &ps_f) != 0 ||
+                        !db.apply_brightness || db.brightness_delta >= 0) {
+                        ad_fail++;
+                    }
+
+                    /* Low-contrast photo -> contrast boost */
+                    ref_bc(src_clean->data, lowc->data, w, h, 0, h, +40, 45);
+                    if (adaptive_run(lowc, out_f, 4, 1, &dl, &ps_f) != 0 ||
+                        !dl.apply_contrast || dl.contrast_pct <= 100) {
+                        ad_fail++;
+                    }
+
+                    /* Blurred clean photo -> sharpen (no denoise) */
+                    ref_gauss(src_clean->data, blur->data, w, h, 0, h);
+                    if (adaptive_run(blur, out_f, 4, 1, &dg, &ps_f) != 0 ||
+                        !dg.apply_sharpen || dg.apply_denoise) {
+                        ad_fail++;
+                    }
+
+                    /* Fused vs unfused parity on adaptive decision */
+                    if (adaptive_run(lowc, out_u, 4, 0, NULL, &ps_u) != 0 ||
+                        adaptive_run(lowc, out_f, 4, 1, NULL, &ps_f) != 0 ||
+                        verify_exact("auto_fused_vs_unfused", out_f, out_u) != 0) {
+                        ad_fail++;
+                    }
+
+                    /* Noisy image -> denoise, NEVER sharpen */
+                    if (adaptive_run(src_noisy, out_n, 4, 1, &dn, &ps_f) != 0 ||
+                        !dn.apply_denoise || dn.apply_sharpen) {
+                        ad_fail++;
+                    }
+                }
+                pgm_free(dark);
+                pgm_free(bright);
+                pgm_free(lowc);
+                pgm_free(blur);
+                pgm_free(out_f);
+                pgm_free(out_u);
+                pgm_free(out_n);
+            }
+            pgm_free(src_clean);
+            pgm_free(src_noisy);
+        }
+
+        mt_pool_shutdown();
+        if (ad_fail == 0) {
+            printf("PASS\n");
+        } else {
+            printf("FAIL (%d check(s))\n", ad_fail);
+            failures++;
+        }
+
+        printf("Note: All 5 filters, dispatch, MT, pipelines, fusion, analysis & adaptive layer verified.\n");
     }
 
     printf("=== Summary: %zu/%zu image suites %s ===\n",
