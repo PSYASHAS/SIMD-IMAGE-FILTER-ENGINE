@@ -1,6 +1,7 @@
 #include "bench.h"
 #include "c_autovec.h"
 #include "filters.h"
+#include "mt.h"
 #include "pgm.h"
 #include "ref_filters.h"
 
@@ -835,7 +836,114 @@ int main(int argc, char **argv) {
             failures++;
         }
 
-        printf("Note: All 5 scalar, SSE2, AVX2 & C ref filters verified byte-for-byte including band splits and dispatch.\n");
+        /* Phase 12 Checkpoint: 4 execution modes (Scalar 1T, SIMD 1T, MIMD MT, Hybrid MT)
+         * across all test images (including odd h not divisible by thread count) */
+        printf("[TEST] phase12_hybrid_mt (4 modes across 1,2,3,5,8 threads, cores=%d)... ",
+               mt_default_threads());
+        int mt_fail = 0;
+        if (mt_default_threads() < 1 || mt_get_small_threshold() != MT_DEFAULT_THRESHOLD) {
+            mt_fail++;
+        }
+
+        /* Verify NULL guards on run_filter_mt */
+        uint8_t mt_dummy = 99;
+        run_filter_mt(FILTER_INVERT, NULL, &mt_dummy, 4, 4, 4);
+        run_filter_mt(FILTER_SOBEL, &mt_dummy, NULL, 4, 4, 4);
+        run_filter_mt(FILTER_GAUSSIAN, &mt_dummy, &mt_dummy, 0, 4, 4);
+        if (mt_dummy != 99) mt_fail++;
+
+        /* Verify small-image guard path works on tiny 17x13 (default threshold = 65536 px) */
+        {
+            PGMImage *sm_src = pgm_load("tests/images/odd_17x13.pgm");
+            PGMImage *sm_dst = sm_src ? pgm_create(sm_src->width, sm_src->height, 255) : NULL;
+            PGMImage *sm_ref = sm_src ? pgm_create(sm_src->width, sm_src->height, 255) : NULL;
+            if (!sm_src || !sm_dst || !sm_ref) {
+                mt_fail++;
+            } else {
+                ref_gauss(sm_src->data, sm_ref->data, sm_src->width, sm_src->height, 0, sm_src->height);
+                run_filter_mt(FILTER_GAUSSIAN, sm_src->data, sm_dst->data,
+                              sm_src->width, sm_src->height, 4);
+                if (verify_exact("mt_small_guard", sm_dst, sm_ref) != 0) mt_fail++;
+            }
+            pgm_free(sm_src);
+            pgm_free(sm_dst);
+            pgm_free(sm_ref);
+        }
+
+        /* Bypass small-image threshold temporarily so all 9 images (including 1x1, 3x3,
+         * 17x13, 15x11, 31x19) run multi-threaded with prime/odd thread counts */
+        mt_set_small_threshold(0);
+        const int thread_counts[5] = {1, 2, 3, 5, 8};
+        const SimdTier mt_tiers[3] = {SIMD_TIER_SCALAR, SIMD_TIER_SSE2, SIMD_TIER_AVX2};
+        const int num_mt_tiers = cpu_supports_avx2() ? 3 : 2;
+
+        for (size_t i = 0; i < num_cases; i++) {
+            PGMImage *src = pgm_load(kTestCases[i].input_path);
+            if (!src) {
+                mt_fail++;
+                continue;
+            }
+            PGMImage *ref_out = pgm_create(src->width, src->height, 255);
+            PGMImage *mt_out = pgm_create(src->width, src->height, 255);
+            if (!ref_out || !mt_out) {
+                pgm_free(src);
+                pgm_free(ref_out);
+                pgm_free(mt_out);
+                mt_fail++;
+                continue;
+            }
+            size_t total = (size_t)src->width * (size_t)src->height;
+
+            for (size_t f = 0; f < num_filters; f++) {
+                FilterType ft = kFilters[f].type;
+                run_c_reference_band(ft, src->data, ref_out->data,
+                                     src->width, src->height, 0, src->height,
+                                     brightness, contrast_pct);
+
+                for (int tr = 0; tr < num_mt_tiers; tr++) {
+                    if (filter_dispatch_init(mt_tiers[tr]) != 0) {
+                        mt_fail++;
+                        continue;
+                    }
+                    for (int tc_idx = 0; tc_idx < 5; tc_idx++) {
+                        int nt = thread_counts[tc_idx];
+                        memset(mt_out->data, 0xAA, total);
+                        run_filter_mt_ex(ft, src->data, mt_out->data,
+                                         src->width, src->height,
+                                         brightness, contrast_pct, nt);
+                        if (verify_exact("mt_4mode", mt_out, ref_out) != 0) {
+                            mt_fail++;
+                        }
+                    }
+                }
+            }
+
+            /* Exercise exact 6-arg run_filter_mt(...) entry point on odd thread counts */
+            filter_dispatch_init(SIMD_TIER_AUTO);
+            ref_sobel(src->data, ref_out->data, src->width, src->height, 0, src->height);
+            memset(mt_out->data, 0xAA, total);
+            run_filter_mt(FILTER_SOBEL, src->data, mt_out->data,
+                          src->width, src->height, 5);
+            if (verify_exact("run_filter_mt_sobel", mt_out, ref_out) != 0) {
+                mt_fail++;
+            }
+
+            pgm_free(src);
+            pgm_free(ref_out);
+            pgm_free(mt_out);
+        }
+
+        mt_set_small_threshold(MT_DEFAULT_THRESHOLD);
+        filter_dispatch_init(SIMD_TIER_AUTO);
+        mt_pool_shutdown();
+        if (mt_fail == 0) {
+            printf("PASS\n");
+        } else {
+            printf("FAIL (%d check(s))\n", mt_fail);
+            failures++;
+        }
+
+        printf("Note: All 5 filters verified across Scalar 1T, SIMD 1T, MIMD MT & Hybrid MT modes.\n");
     }
 
     printf("=== Summary: %zu/%zu image suites %s ===\n",

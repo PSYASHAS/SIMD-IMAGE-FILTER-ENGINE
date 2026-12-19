@@ -19,7 +19,8 @@ typedef enum {
     EXEC_SCALAR = 0,
     EXEC_SIMD = 1,
     EXEC_AVX2 = 2,
-    EXEC_DISPATCH = 3
+    EXEC_DISPATCH = 3,
+    EXEC_MT = 4
 } ExecMode;
 
 /* Runtime CPUID checks:

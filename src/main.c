@@ -1,5 +1,6 @@
 #include "bench.h"
 #include "filters.h"
+#include "mt.h"
 #include "pgm.h"
 #include "ref_filters.h"
 
@@ -15,8 +16,9 @@ typedef enum {
     RUN_SCALAR = 1,
     RUN_SIMD = 2,
     RUN_AVX2 = 3,
-    RUN_BOTH = 4,
-    RUN_REF = 5
+    RUN_MT = 4,
+    RUN_BOTH = 5,
+    RUN_REF = 6
 } RunSelection;
 
 static const char *filter_name(FilterType f) {
@@ -42,28 +44,40 @@ static const char *default_output_path(FilterType f) {
 }
 
 static const char *run_selection_name(RunSelection sel) {
-    static char dispatch_buf[64];
+    static char dispatch_buf[80];
     switch (sel) {
         case RUN_DISPATCH:
-            snprintf(dispatch_buf, sizeof(dispatch_buf), "Auto Dispatch (%s%s)",
+            snprintf(dispatch_buf, sizeof(dispatch_buf), "1T Dispatch (%s%s)",
                      g_filter_dispatch.active_name ? g_filter_dispatch.active_name : "?",
                      g_filter_dispatch.is_forced ? ", forced" : "");
             return dispatch_buf;
-        case RUN_SCALAR: return "Scalar ASM";
-        case RUN_SIMD:   return "SIMD (SSE2)";
-        case RUN_AVX2:   return cpu_supports_avx2() ? "SIMD (AVX2)" : "SIMD (AVX2 -> SSE2 fallback)";
-        case RUN_BOTH:   return "Compare All (Scalar + SSE2/AVX2)";
+        case RUN_MT: {
+            int nt = mt_get_default_threads();
+            const char *kind = (nt <= 1) ? ((g_filter_dispatch.active_tier == SIMD_TIER_SCALAR) ? "Scalar 1T" : "SIMD 1T")
+                             : ((g_filter_dispatch.active_tier == SIMD_TIER_SCALAR) ? "MIMD Scalar" : "Hybrid SIMD");
+            snprintf(dispatch_buf, sizeof(dispatch_buf), "%s (%s, %dT)",
+                     kind,
+                     g_filter_dispatch.active_name ? g_filter_dispatch.active_name : "?",
+                     nt);
+            return dispatch_buf;
+        }
+        case RUN_SCALAR: return "Scalar ASM (1T)";
+        case RUN_SIMD:   return "SIMD (SSE2, 1T)";
+        case RUN_AVX2:   return cpu_supports_avx2() ? "SIMD (AVX2, 1T)" : "SIMD (AVX2 -> SSE2 fallback, 1T)";
+        case RUN_BOTH:   return "Compare All 4 Modes (Scalar/SIMD/MIMD/Hybrid)";
         case RUN_REF:    return "C Reference";
         default:         return "Unknown";
     }
 }
 
 static void print_dispatch_banner(void) {
-    printf("CPU Features: SSE2=%s, AVX2(OSXSAVE+XGETBV YMM)=%s | Active Dispatch: %s (%s)\n",
+    printf("CPU Features: SSE2=%s, AVX2(OSXSAVE+XGETBV YMM)=%s | Active Dispatch: %s (%s) | Threads: %d (guard < %zu px)\n",
            cpu_supports_sse2() ? "YES" : "NO",
            cpu_supports_avx2() ? "YES" : "NO",
            g_filter_dispatch.active_name,
-           g_filter_dispatch.is_forced ? "forced" : "auto");
+           g_filter_dispatch.is_forced ? "forced" : "auto",
+           mt_get_default_threads(),
+           mt_get_small_threshold());
 }
 
 static int parse_int_strict(const char *s, int min_v, int max_v, int *out_v) {
@@ -155,10 +169,10 @@ static void print_menu(RunSelection sel, const char *input_path) {
 static void print_usage(const char *prog) {
     printf("Usage:\n");
     printf("  %s                          Interactive menu mode\n", prog);
-    printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [--force scalar|sse2|avx2|auto] [-m dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
-    printf("  %s --apply-all -i <in.pgm> [--force scalar|sse2|avx2|auto] [-m dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
-    printf("  %s --bench-all -i <in.pgm> [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
-    printf("  %s --bench-csv <out.csv> [--force scalar|sse2|avx2|auto] [-i <tile.pgm>] [-n runs] [-w warmup] [-b delta] [-c pct]\n", prog);
+    printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [--threads N] [--force scalar|sse2|avx2|auto] [-m hybrid|mimd|dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --apply-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-m hybrid|mimd|dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --bench-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --bench-csv <out.csv> [--threads N] [--force scalar|sse2|avx2|auto] [-i <tile.pgm>] [-n runs] [-w warmup] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-align [-n iters]\n", prog);
     printf("  %s --copy -i <in.pgm> -o <out.pgm>\n", prog);
 }
@@ -218,6 +232,7 @@ static int run_once(const char *input_path, const char *output_path,
         if (sel == RUN_SCALAR)    em = EXEC_SCALAR;
         else if (sel == RUN_SIMD) em = EXEC_SIMD;
         else if (sel == RUN_AVX2) em = EXEC_AVX2;
+        else if (sel == RUN_MT)   em = EXEC_MT;
         BenchResult r = bench_run_filter(filter, em, src, dst,
                                          brightness, contrast_pct, iters);
         printf("Mode: %s\n", run_selection_name(sel));
@@ -270,7 +285,7 @@ static int run_apply_all(const char *input_path, RunSelection sel,
             if (sel == RUN_SCALAR)    em = EXEC_SCALAR;
             else if (sel == RUN_SIMD) em = EXEC_SIMD;
             else if (sel == RUN_AVX2) em = cpu_supports_avx2() ? EXEC_AVX2 : EXEC_SIMD;
-            else if (sel == RUN_BOTH) em = EXEC_DISPATCH;
+            else if (sel == RUN_MT || sel == RUN_BOTH) em = EXEC_MT;
             BenchResult r = bench_run_filter(ft, em, src, dst,
                                              brightness, contrast_pct, iters);
             elapsed_ms = r.elapsed_ms;
@@ -348,7 +363,8 @@ static int run_interactive(void) {
             return 0;
         }
         if (choice == 8) {
-            if (sel == RUN_BOTH)          sel = RUN_DISPATCH;
+            if (sel == RUN_BOTH)          sel = RUN_MT;
+            else if (sel == RUN_MT)       sel = RUN_DISPATCH;
             else if (sel == RUN_DISPATCH) sel = RUN_SCALAR;
             else if (sel == RUN_SCALAR)   sel = RUN_SIMD;
             else if (sel == RUN_SIMD)     sel = cpu_supports_avx2() ? RUN_AVX2 : RUN_BOTH;
@@ -408,6 +424,7 @@ static int run_interactive(void) {
 
 int main(int argc, char **argv) {
     filter_dispatch_init(SIMD_TIER_AUTO);
+    mt_set_default_threads(mt_default_threads());
 
     if (argc == 1) {
         return run_interactive();
@@ -417,8 +434,9 @@ int main(int argc, char **argv) {
     const char *output_path = NULL;
     const char *bench_csv_path = NULL;
     int filter_id = 1;
-    RunSelection sel = RUN_DISPATCH;
+    RunSelection sel = RUN_MT;
     SimdTier force_tier = SIMD_TIER_AUTO;
+    int requested_threads = 0;
     int copy_only = 0;
     int apply_all = 0;
     int bench_all = 0;
@@ -471,6 +489,13 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "Invalid contrast '%s' (expected 0..1000)\n", argv[i]);
                 return 1;
             }
+        } else if ((strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--threads") == 0) && i + 1 < argc) {
+            if (parse_int_strict(argv[++i], 1, MT_MAX_THREADS, &requested_threads) != 0) {
+                fprintf(stderr, "Invalid thread count '%s' (expected 1..%d)\n",
+                        argv[i], MT_MAX_THREADS);
+                return 1;
+            }
+            mt_set_default_threads(requested_threads);
         } else if (strcmp(argv[i], "--force") == 0 && i + 1 < argc) {
             const char *t = argv[++i];
             if (strcmp(t, "scalar") == 0)    force_tier = SIMD_TIER_SCALAR;
@@ -487,8 +512,14 @@ int main(int argc, char **argv) {
             }
         } else if ((strcmp(argv[i], "-m") == 0 || strcmp(argv[i], "--mode") == 0) && i + 1 < argc) {
             const char *m = argv[++i];
-            if (strcmp(m, "dispatch") == 0 || strcmp(m, "auto") == 0) sel = RUN_DISPATCH;
-            else if (strcmp(m, "scalar") == 0) sel = RUN_SCALAR;
+            if (strcmp(m, "hybrid") == 0 || strcmp(m, "mt") == 0) {
+                sel = RUN_MT;
+            } else if (strcmp(m, "mimd") == 0) {
+                filter_dispatch_init(SIMD_TIER_SCALAR);
+                sel = RUN_MT;
+            } else if (strcmp(m, "dispatch") == 0 || strcmp(m, "auto") == 0) {
+                sel = RUN_DISPATCH;
+            } else if (strcmp(m, "scalar") == 0) sel = RUN_SCALAR;
             else if (strcmp(m, "simd") == 0)   sel = RUN_SIMD;
             else if (strcmp(m, "avx2") == 0)   sel = RUN_AVX2;
             else if (strcmp(m, "both") == 0)   sel = RUN_BOTH;

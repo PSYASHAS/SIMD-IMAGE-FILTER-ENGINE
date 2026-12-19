@@ -4,6 +4,7 @@
 
 #include "bench.h"
 #include "c_autovec.h"
+#include "mt.h"
 #include "ref_filters.h"
 
 #include <stdint.h>
@@ -47,13 +48,19 @@ typedef enum {
     IMPL_SIMD_ASM = 2,
     IMPL_AUTOVEC_C = 3,
     IMPL_AVX2_ASM = 4,
-    IMPL_DISPATCH = 5
+    IMPL_DISPATCH = 5,
+    IMPL_MT_DISPATCH = 6
 } ImplKind;
 
 static void dispatch_impl(FilterType filter, ImplKind impl,
                           const uint8_t *src, uint8_t *dst,
                           int width, int height,
                           int brightness, int contrast_pct) {
+    if (impl == IMPL_MT_DISPATCH) {
+        run_filter_mt_ex(filter, src, dst, width, height,
+                         brightness, contrast_pct, mt_get_default_threads());
+        return;
+    }
     if (impl == IMPL_DISPATCH) {
         filter_dispatch_apply(filter, src, dst, width, height, 0, height,
                               brightness, contrast_pct);
@@ -147,6 +154,10 @@ BenchResult bench_run_filter(FilterType filter, ExecMode mode,
     if (mode == EXEC_SIMD)          impl = IMPL_SIMD_ASM;
     else if (mode == EXEC_AVX2)     impl = IMPL_AVX2_ASM;
     else if (mode == EXEC_DISPATCH) impl = IMPL_DISPATCH;
+    else if (mode == EXEC_MT) {
+        impl = IMPL_MT_DISPATCH;
+        mt_pool_init(mt_get_default_threads()); /* exclude thread creation from loop */
+    }
     if (iterations > 1) {
         dispatch_impl(filter, impl, src->data, dst->data,
                       src->width, src->height, brightness, contrast_pct);
@@ -215,6 +226,39 @@ void bench_compare_filter(FilterType filter,
         }
     }
 
+    int nt = mt_get_default_threads();
+    if (nt > 1) {
+        PGMImage *dst_mt = pgm_create(src->width, src->height, src->maxval);
+        if (dst_mt) {
+            SimdTier saved_tier = g_filter_dispatch.is_forced
+                                  ? g_filter_dispatch.active_tier
+                                  : SIMD_TIER_AUTO;
+
+            filter_dispatch_init(SIMD_TIER_SCALAR);
+            BenchResult mimd_res = bench_run_filter(filter, EXEC_MT, src, dst_mt,
+                                                    brightness, contrast_pct, iterations);
+            int m_diff = 0;
+            size_t m_mis = 0;
+            pgm_diff(dst_scalar, dst_mt, &m_diff, &m_mis);
+            double m_spd = (mimd_res.elapsed_ms > 0.0) ? (s_res.elapsed_ms / mimd_res.elapsed_ms) : 0.0;
+            printf("  MIMD(%2dT): %.4f ms (%.2f MP/s) | Speedup: %.2fx | Diff: max=%d, mismatches=%zu\n",
+                   nt, mimd_res.elapsed_ms, mimd_res.megapixels_per_sec, m_spd, m_diff, m_mis);
+
+            filter_dispatch_init(saved_tier);
+            BenchResult hyb_res = bench_run_filter(filter, EXEC_MT, src, dst_mt,
+                                                   brightness, contrast_pct, iterations);
+            int h_diff = 0;
+            size_t h_mis = 0;
+            pgm_diff(dst_scalar, dst_mt, &h_diff, &h_mis);
+            double h_spd = (hyb_res.elapsed_ms > 0.0) ? (s_res.elapsed_ms / hyb_res.elapsed_ms) : 0.0;
+            printf("  Hyb(%s,%dT): %.4f ms (%.2f MP/s) | Speedup: %.2fx | Diff: max=%d, mismatches=%zu\n",
+                   g_filter_dispatch.active_name, nt,
+                   hyb_res.elapsed_ms, hyb_res.megapixels_per_sec, h_spd, h_diff, h_mis);
+
+            pgm_free(dst_mt);
+        }
+    }
+
     pgm_free(dst_scalar);
     pgm_free(dst_simd);
 }
@@ -241,41 +285,68 @@ void bench_all_filters(const PGMImage *src,
     }
     PGMImage *dst_s = pgm_create(src->width, src->height, src->maxval);
     PGMImage *dst_v = pgm_create(src->width, src->height, src->maxval);
-    if (!dst_s || !dst_v) {
+    PGMImage *dst_m = pgm_create(src->width, src->height, src->maxval);
+    PGMImage *dst_h = pgm_create(src->width, src->height, src->maxval);
+    if (!dst_s || !dst_v || !dst_m || !dst_h) {
         pgm_free(dst_s);
         pgm_free(dst_v);
+        pgm_free(dst_m);
+        pgm_free(dst_h);
         return;
     }
 
-    char disp_col[16];
-    snprintf(disp_col, sizeof(disp_col), "%s(ms)", g_filter_dispatch.active_name);
+    int nt = mt_get_default_threads();
+    SimdTier saved_tier = g_filter_dispatch.is_forced
+                          ? g_filter_dispatch.active_tier
+                          : SIMD_TIER_AUTO;
+    mt_pool_init(nt);
 
-    printf("=== Full Benchmark (%dx%d, %d iters, b=%d, c=%d%%) ===\n",
-           src->width, src->height, iterations, brightness, contrast_pct);
-    printf("Dispatch: detected=%s | selected=%s (%s)\n",
+    char disp_col[16];
+    snprintf(disp_col, sizeof(disp_col), "%s(1T)", g_filter_dispatch.active_name);
+
+    printf("=== Full 4-Mode Benchmark (%dx%d, %d iters, b=%d, c=%d%%, threads=%d) ===\n",
+           src->width, src->height, iterations, brightness, contrast_pct, nt);
+    printf("Dispatch: detected=%s | selected=%s (%s) | pool=persistent\n",
            filter_dispatch_tier_name(g_filter_dispatch.detected_tier),
            g_filter_dispatch.active_name,
            g_filter_dispatch.is_forced ? "forced" : "auto");
-    printf("%-22s | %10s | %10s | %8s | %8s\n",
-           "Filter", "Scalar(ms)", disp_col, "Speedup", "MaxDiff");
-    printf("-----------------------+------------+------------+----------+---------\n");
+    printf("%-22s | %10s | %10s | %10s | %10s | %8s | %8s\n",
+           "Filter", "Scalar(1T)", disp_col, "MIMD(MT)", "Hybrid(MT)", "HybSpd", "MaxDiff");
+    printf("-----------------------+------------+------------+------------+------------+----------+---------\n");
 
     for (size_t i = 0; i < sizeof(kAll) / sizeof(kAll[0]); i++) {
         BenchResult s = bench_run_filter(kAll[i].type, EXEC_SCALAR, src, dst_s,
                                          brightness, contrast_pct, iterations);
+        filter_dispatch_init(saved_tier);
         BenchResult v = bench_run_filter(kAll[i].type, EXEC_DISPATCH, src, dst_v,
                                          brightness, contrast_pct, iterations);
-        int max_diff = 0;
-        size_t mismatches = 0;
-        pgm_diff(dst_s, dst_v, &max_diff, &mismatches);
-        double speedup = (v.elapsed_ms > 0.0) ? (s.elapsed_ms / v.elapsed_ms) : 0.0;
+        filter_dispatch_init(SIMD_TIER_SCALAR);
+        BenchResult m = bench_run_filter(kAll[i].type, EXEC_MT, src, dst_m,
+                                         brightness, contrast_pct, iterations);
+        filter_dispatch_init(saved_tier);
+        BenchResult h = bench_run_filter(kAll[i].type, EXEC_MT, src, dst_h,
+                                         brightness, contrast_pct, iterations);
 
-        printf("%-22s | %10.4f | %10.4f | %7.2fx | %8d\n",
-               kAll[i].label, s.elapsed_ms, v.elapsed_ms, speedup, max_diff);
+        int d1 = 0, d2 = 0, d3 = 0;
+        size_t mis = 0;
+        pgm_diff(dst_s, dst_v, &d1, &mis);
+        pgm_diff(dst_s, dst_m, &d2, &mis);
+        pgm_diff(dst_s, dst_h, &d3, &mis);
+        int max_diff = d1;
+        if (d2 > max_diff) max_diff = d2;
+        if (d3 > max_diff) max_diff = d3;
+
+        double speedup = (h.elapsed_ms > 0.0) ? (s.elapsed_ms / h.elapsed_ms) : 0.0;
+
+        printf("%-22s | %10.4f | %10.4f | %10.4f | %10.4f | %7.2fx | %8d\n",
+               kAll[i].label, s.elapsed_ms, v.elapsed_ms,
+               m.elapsed_ms, h.elapsed_ms, speedup, max_diff);
     }
 
     pgm_free(dst_s);
     pgm_free(dst_v);
+    pgm_free(dst_m);
+    pgm_free(dst_h);
 }
 
 void bench_compare_alignment(int width, int height, int iterations) {
