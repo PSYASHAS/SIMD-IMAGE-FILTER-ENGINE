@@ -29,7 +29,7 @@ BUILD_DIR := build
 TARGET    := simd_filter$(EXE_EXT)
 TEST_BIN  := test_runner$(EXE_EXT)
 
-C_LIB_SRCS := src/pgm.c src/bench.c src/ref_filters.c src/c_autovec.c
+C_LIB_SRCS := src/pgm.c src/bench.c src/ref_filters.c src/c_autovec.c src/dispatch.c
 ASM_SRCS   := $(wildcard src/*.asm)
 
 C_LIB_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(C_LIB_SRCS))
@@ -76,7 +76,9 @@ test: $(TARGET) $(TEST_BIN)
 	./$(TARGET) --copy -i tests/images/photo_real_512x512.pgm -o output/_test_copy.pgm
 	cmp -s tests/images/photo_real_512x512.pgm output/_test_copy.pgm
 	./$(TARGET) --apply-all -i tests/images/odd_17x13.pgm -m simd -n 1
-	./$(TARGET) --bench-all -i tests/images/odd_17x13.pgm -n 2
+	./$(TARGET) --apply-all -i tests/images/odd_17x13.pgm --force scalar -n 1
+	./$(TARGET) --apply-all -i tests/images/odd_17x13.pgm --force sse2 -n 1
+	./$(TARGET) --bench-all -i tests/images/odd_17x13.pgm --force sse2 -n 2
 	rm -f output/_test_copy.pgm output/inverted.pgm output/sobel.pgm output/blurred.pgm output/sharpened.pgm output/adjusted.pgm
 
 bench: $(TARGET)

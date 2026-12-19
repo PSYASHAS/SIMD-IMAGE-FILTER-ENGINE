@@ -5,6 +5,7 @@
 ; and issues vzeroupper before every AVX2 return.
 ;
 ; Exports:
+;   int  cpu_supports_sse2(void);
 ;   int  cpu_supports_avx2(void);
 ;   void invert_avx2(const uint8_t *src, uint8_t *dst,
 ;                    int w, int h, int y_start, int y_end);
@@ -23,12 +24,36 @@
 
 section .text
 
+global cpu_supports_sse2
 global cpu_supports_avx2
 global invert_avx2
 global brightness_contrast_avx2
 global gaussian_avx2
 global sharpen_avx2
 global sobel_avx2
+
+; ----------------------------------------------------------------------------
+; int cpu_supports_sse2(void)
+; Checks CPUID leaf 1 EDX bit 26 (SSE2). Preserves callee-saved rbx.
+; ----------------------------------------------------------------------------
+cpu_supports_sse2:
+    push    rbx
+    xor     eax, eax
+    cpuid
+    cmp     eax, 1
+    jl      .no_sse2                ; leaf 1 unsupported
+    mov     eax, 1
+    xor     ecx, ecx
+    cpuid
+    bt      edx, 26                 ; SSE2 support bit
+    jnc     .no_sse2
+    mov     eax, 1
+    pop     rbx
+    ret
+.no_sse2:
+    xor     eax, eax
+    pop     rbx
+    ret
 
 ; ----------------------------------------------------------------------------
 ; int cpu_supports_avx2(void)

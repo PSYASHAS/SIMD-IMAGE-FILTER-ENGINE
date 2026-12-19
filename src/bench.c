@@ -46,13 +46,19 @@ typedef enum {
     IMPL_SCALAR_ASM = 1,
     IMPL_SIMD_ASM = 2,
     IMPL_AUTOVEC_C = 3,
-    IMPL_AVX2_ASM = 4
+    IMPL_AVX2_ASM = 4,
+    IMPL_DISPATCH = 5
 } ImplKind;
 
 static void dispatch_impl(FilterType filter, ImplKind impl,
                           const uint8_t *src, uint8_t *dst,
                           int width, int height,
                           int brightness, int contrast_pct) {
+    if (impl == IMPL_DISPATCH) {
+        filter_dispatch_apply(filter, src, dst, width, height, 0, height,
+                              brightness, contrast_pct);
+        return;
+    }
     if (impl == IMPL_AVX2_ASM && !cpu_supports_avx2()) {
         impl = IMPL_SIMD_ASM;
     }
@@ -138,8 +144,9 @@ BenchResult bench_run_filter(FilterType filter, ExecMode mode,
     }
 
     ImplKind impl = IMPL_SCALAR_ASM;
-    if (mode == EXEC_SIMD) impl = IMPL_SIMD_ASM;
-    else if (mode == EXEC_AVX2) impl = IMPL_AVX2_ASM;
+    if (mode == EXEC_SIMD)          impl = IMPL_SIMD_ASM;
+    else if (mode == EXEC_AVX2)     impl = IMPL_AVX2_ASM;
+    else if (mode == EXEC_DISPATCH) impl = IMPL_DISPATCH;
     if (iterations > 1) {
         dispatch_impl(filter, impl, src->data, dst->data,
                       src->width, src->height, brightness, contrast_pct);
@@ -229,6 +236,9 @@ void bench_all_filters(const PGMImage *src,
     if (!src || iterations <= 0) {
         return;
     }
+    if (!g_filter_dispatch.initialized) {
+        filter_dispatch_init(SIMD_TIER_AUTO);
+    }
     PGMImage *dst_s = pgm_create(src->width, src->height, src->maxval);
     PGMImage *dst_v = pgm_create(src->width, src->height, src->maxval);
     if (!dst_s || !dst_v) {
@@ -237,16 +247,23 @@ void bench_all_filters(const PGMImage *src,
         return;
     }
 
+    char disp_col[16];
+    snprintf(disp_col, sizeof(disp_col), "%s(ms)", g_filter_dispatch.active_name);
+
     printf("=== Full Benchmark (%dx%d, %d iters, b=%d, c=%d%%) ===\n",
            src->width, src->height, iterations, brightness, contrast_pct);
+    printf("Dispatch: detected=%s | selected=%s (%s)\n",
+           filter_dispatch_tier_name(g_filter_dispatch.detected_tier),
+           g_filter_dispatch.active_name,
+           g_filter_dispatch.is_forced ? "forced" : "auto");
     printf("%-22s | %10s | %10s | %8s | %8s\n",
-           "Filter", "Scalar(ms)", "SIMD(ms)", "Speedup", "MaxDiff");
+           "Filter", "Scalar(ms)", disp_col, "Speedup", "MaxDiff");
     printf("-----------------------+------------+------------+----------+---------\n");
 
     for (size_t i = 0; i < sizeof(kAll) / sizeof(kAll[0]); i++) {
         BenchResult s = bench_run_filter(kAll[i].type, EXEC_SCALAR, src, dst_s,
                                          brightness, contrast_pct, iterations);
-        BenchResult v = bench_run_filter(kAll[i].type, EXEC_SIMD, src, dst_v,
+        BenchResult v = bench_run_filter(kAll[i].type, EXEC_DISPATCH, src, dst_v,
                                          brightness, contrast_pct, iterations);
         int max_diff = 0;
         size_t mismatches = 0;
@@ -387,8 +404,14 @@ int bench_phase7_suite(const char *base_pgm_path,
                 "simd_mp_per_sec,max_diff\n");
     }
 
-    printf("=== Phase 7 Median Benchmark (warmup=%d, runs=%d, b=%d, c=%d%%) ===\n",
-           warmup_runs, timed_runs, brightness, contrast_pct);
+    if (!g_filter_dispatch.initialized) {
+        filter_dispatch_init(SIMD_TIER_AUTO);
+    }
+
+    printf("=== Phase 7 Median Benchmark (warmup=%d, runs=%d, b=%d, c=%d%%, dispatch=%s [%s]) ===\n",
+           warmup_runs, timed_runs, brightness, contrast_pct,
+           g_filter_dispatch.active_name,
+           g_filter_dispatch.is_forced ? "forced" : "auto");
 
     for (size_t s = 0; s < sizeof(kSizes) / sizeof(kSizes[0]); s++) {
         int dim = kSizes[s];
@@ -426,7 +449,7 @@ int bench_phase7_suite(const char *base_pgm_path,
             double ms_sa = measure_median_ms(ft, IMPL_SCALAR_ASM, src, dst_sa,
                                              brightness, contrast_pct,
                                              warmup_runs, timed_runs, samples);
-            double ms_va = measure_median_ms(ft, IMPL_SIMD_ASM, src, dst_va,
+            double ms_va = measure_median_ms(ft, IMPL_DISPATCH, src, dst_va,
                                              brightness, contrast_pct,
                                              warmup_runs, timed_runs, samples);
             double ms_av = measure_median_ms(ft, IMPL_AUTOVEC_C, src, dst_av,

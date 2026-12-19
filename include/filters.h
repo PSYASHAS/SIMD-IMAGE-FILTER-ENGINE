@@ -18,11 +18,53 @@ typedef enum {
 typedef enum {
     EXEC_SCALAR = 0,
     EXEC_SIMD = 1,
-    EXEC_AVX2 = 2
+    EXEC_AVX2 = 2,
+    EXEC_DISPATCH = 3
 } ExecMode;
 
-/* Runtime CPUID check: returns 1 if OS + CPU support AVX2, 0 otherwise */
+/* Runtime CPUID checks:
+ *   cpu_supports_sse2: CPUID leaf 1 EDX bit 26
+ *   cpu_supports_avx2: CPUID leaf 1 OSXSAVE+AVX, XGETBV XCR0[2:1]==3, leaf 7 EBX bit 5
+ */
+int cpu_supports_sse2(void);
 int cpu_supports_avx2(void);
+
+typedef enum {
+    SIMD_TIER_AUTO = -1,
+    SIMD_TIER_SCALAR = 0,
+    SIMD_TIER_SSE2 = 1,
+    SIMD_TIER_AVX2 = 2
+} SimdTier;
+
+typedef void (*FilterFunc)(const uint8_t *src, uint8_t *dst,
+                           int w, int h, int y_start, int y_end);
+typedef void (*BCFilterFunc)(const uint8_t *src, uint8_t *dst,
+                             int w, int h, int y_start, int y_end,
+                             int brightness, int contrast_pct);
+
+typedef struct {
+    int initialized;
+    SimdTier detected_tier;
+    SimdTier active_tier;
+    int is_forced;
+    const char *active_name;
+    FilterFunc invert;
+    FilterFunc sobel;
+    FilterFunc gaussian;
+    FilterFunc sharpen;
+    BCFilterFunc brightness_contrast;
+} FilterDispatchTable;
+
+extern FilterDispatchTable g_filter_dispatch;
+
+/* Populate g_filter_dispatch once at startup (AVX2 -> SSE2 -> Scalar) or via override.
+ * Returns 0 on success, -1 if requested override is unsupported on this CPU (falls back). */
+int filter_dispatch_init(SimdTier override_tier);
+const char *filter_dispatch_tier_name(SimdTier tier);
+void filter_dispatch_apply(FilterType filter,
+                           const uint8_t *src, uint8_t *dst,
+                           int w, int h, int y_start, int y_end,
+                           int brightness, int contrast_pct);
 
 /* ============================================================================
  * x86-64 NASM Assembly Filter Routines

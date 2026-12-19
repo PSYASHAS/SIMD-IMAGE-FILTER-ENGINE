@@ -11,11 +11,12 @@
 #include <string.h>
 
 typedef enum {
-    RUN_SCALAR = 0,
-    RUN_SIMD = 1,
-    RUN_AVX2 = 2,
-    RUN_BOTH = 3,
-    RUN_REF = 4
+    RUN_DISPATCH = 0,
+    RUN_SCALAR = 1,
+    RUN_SIMD = 2,
+    RUN_AVX2 = 3,
+    RUN_BOTH = 4,
+    RUN_REF = 5
 } RunSelection;
 
 static const char *filter_name(FilterType f) {
@@ -41,7 +42,13 @@ static const char *default_output_path(FilterType f) {
 }
 
 static const char *run_selection_name(RunSelection sel) {
+    static char dispatch_buf[64];
     switch (sel) {
+        case RUN_DISPATCH:
+            snprintf(dispatch_buf, sizeof(dispatch_buf), "Auto Dispatch (%s%s)",
+                     g_filter_dispatch.active_name ? g_filter_dispatch.active_name : "?",
+                     g_filter_dispatch.is_forced ? ", forced" : "");
+            return dispatch_buf;
         case RUN_SCALAR: return "Scalar ASM";
         case RUN_SIMD:   return "SIMD (SSE2)";
         case RUN_AVX2:   return cpu_supports_avx2() ? "SIMD (AVX2)" : "SIMD (AVX2 -> SSE2 fallback)";
@@ -49,6 +56,14 @@ static const char *run_selection_name(RunSelection sel) {
         case RUN_REF:    return "C Reference";
         default:         return "Unknown";
     }
+}
+
+static void print_dispatch_banner(void) {
+    printf("CPU Features: SSE2=%s, AVX2(OSXSAVE+XGETBV YMM)=%s | Active Dispatch: %s (%s)\n",
+           cpu_supports_sse2() ? "YES" : "NO",
+           cpu_supports_avx2() ? "YES" : "NO",
+           g_filter_dispatch.active_name,
+           g_filter_dispatch.is_forced ? "forced" : "auto");
 }
 
 static int parse_int_strict(const char *s, int min_v, int max_v, int *out_v) {
@@ -119,6 +134,9 @@ static void print_menu(RunSelection sel, const char *input_path) {
     printf("\n==============================================\n");
     printf("SIMD IMAGE FILTER ENGINE\n");
     printf("Input: %s\n", input_path);
+    printf("CPU  : Detected=%s | Dispatch Table=%s\n",
+           filter_dispatch_tier_name(g_filter_dispatch.detected_tier),
+           g_filter_dispatch.active_name);
     printf("Mode : %s\n", run_selection_name(sel));
     printf("----------------------------------------------\n");
     printf("1. Inversion               (-> output/inverted.pgm)\n");
@@ -128,7 +146,7 @@ static void print_menu(RunSelection sel, const char *input_path) {
     printf("5. Brightness / Contrast   (-> output/adjusted.pgm)\n");
     printf("6. Apply All Filters Batch (-> output/*.pgm)\n");
     printf("7. Benchmark All Filters\n");
-    printf("8. Toggle Execution Mode   (Scalar / SSE2 / AVX2 / Compare)\n");
+    printf("8. Toggle Execution Mode   (Dispatch / Scalar / SSE2 / AVX2 / Compare)\n");
     printf("9. Change Input PGM Path\n");
     printf("0. Exit\n");
     printf("==============================================\n");
@@ -137,10 +155,10 @@ static void print_menu(RunSelection sel, const char *input_path) {
 static void print_usage(const char *prog) {
     printf("Usage:\n");
     printf("  %s                          Interactive menu mode\n", prog);
-    printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [-m scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
-    printf("  %s --apply-all -i <in.pgm> [-m scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
-    printf("  %s --bench-all -i <in.pgm> [-n iters] [-b delta] [-c pct]\n", prog);
-    printf("  %s --bench-csv <out.csv> [-i <tile.pgm>] [-n runs] [-w warmup] [-b delta] [-c pct]\n", prog);
+    printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [--force scalar|sse2|avx2|auto] [-m dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --apply-all -i <in.pgm> [--force scalar|sse2|avx2|auto] [-m dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --bench-all -i <in.pgm> [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --bench-csv <out.csv> [--force scalar|sse2|avx2|auto] [-i <tile.pgm>] [-n runs] [-w warmup] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-align [-n iters]\n", prog);
     printf("  %s --copy -i <in.pgm> -o <out.pgm>\n", prog);
 }
@@ -196,8 +214,9 @@ static int run_once(const char *input_path, const char *output_path,
         ExecMode save_mode = cpu_supports_avx2() ? EXEC_AVX2 : EXEC_SIMD;
         bench_run_filter(filter, save_mode, src, dst, brightness, contrast_pct, 1);
     } else {
-        ExecMode em = EXEC_SIMD;
-        if (sel == RUN_SCALAR) em = EXEC_SCALAR;
+        ExecMode em = EXEC_DISPATCH;
+        if (sel == RUN_SCALAR)    em = EXEC_SCALAR;
+        else if (sel == RUN_SIMD) em = EXEC_SIMD;
         else if (sel == RUN_AVX2) em = EXEC_AVX2;
         BenchResult r = bench_run_filter(filter, em, src, dst,
                                          brightness, contrast_pct, iters);
@@ -247,11 +266,11 @@ static int run_apply_all(const char *input_path, RunSelection sel,
             uint64_t t1 = bench_now_ns();
             elapsed_ms = (double)(t1 - t0) / 1e6;
         } else {
-            ExecMode em = EXEC_SIMD;
-            if (sel == RUN_SCALAR) em = EXEC_SCALAR;
-            else if (sel == RUN_AVX2 || sel == RUN_BOTH) {
-                em = cpu_supports_avx2() ? EXEC_AVX2 : EXEC_SIMD;
-            }
+            ExecMode em = EXEC_DISPATCH;
+            if (sel == RUN_SCALAR)    em = EXEC_SCALAR;
+            else if (sel == RUN_SIMD) em = EXEC_SIMD;
+            else if (sel == RUN_AVX2) em = cpu_supports_avx2() ? EXEC_AVX2 : EXEC_SIMD;
+            else if (sel == RUN_BOTH) em = EXEC_DISPATCH;
             BenchResult r = bench_run_filter(ft, em, src, dst,
                                              brightness, contrast_pct, iters);
             elapsed_ms = r.elapsed_ms;
@@ -329,10 +348,11 @@ static int run_interactive(void) {
             return 0;
         }
         if (choice == 8) {
-            if (sel == RUN_BOTH)        sel = RUN_SCALAR;
-            else if (sel == RUN_SCALAR) sel = RUN_SIMD;
-            else if (sel == RUN_SIMD)   sel = cpu_supports_avx2() ? RUN_AVX2 : RUN_BOTH;
-            else                        sel = RUN_BOTH;
+            if (sel == RUN_BOTH)          sel = RUN_DISPATCH;
+            else if (sel == RUN_DISPATCH) sel = RUN_SCALAR;
+            else if (sel == RUN_SCALAR)   sel = RUN_SIMD;
+            else if (sel == RUN_SIMD)     sel = cpu_supports_avx2() ? RUN_AVX2 : RUN_BOTH;
+            else                          sel = RUN_BOTH;
             printf("Execution mode set to: %s\n", run_selection_name(sel));
             continue;
         }
@@ -387,6 +407,8 @@ static int run_interactive(void) {
 }
 
 int main(int argc, char **argv) {
+    filter_dispatch_init(SIMD_TIER_AUTO);
+
     if (argc == 1) {
         return run_interactive();
     }
@@ -395,7 +417,8 @@ int main(int argc, char **argv) {
     const char *output_path = NULL;
     const char *bench_csv_path = NULL;
     int filter_id = 1;
-    RunSelection sel = RUN_SIMD;
+    RunSelection sel = RUN_DISPATCH;
+    SimdTier force_tier = SIMD_TIER_AUTO;
     int copy_only = 0;
     int apply_all = 0;
     int bench_all = 0;
@@ -448,9 +471,24 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "Invalid contrast '%s' (expected 0..1000)\n", argv[i]);
                 return 1;
             }
+        } else if (strcmp(argv[i], "--force") == 0 && i + 1 < argc) {
+            const char *t = argv[++i];
+            if (strcmp(t, "scalar") == 0)    force_tier = SIMD_TIER_SCALAR;
+            else if (strcmp(t, "sse2") == 0) force_tier = SIMD_TIER_SSE2;
+            else if (strcmp(t, "avx2") == 0) force_tier = SIMD_TIER_AVX2;
+            else if (strcmp(t, "auto") == 0) force_tier = SIMD_TIER_AUTO;
+            else {
+                fprintf(stderr, "Unknown --force backend '%s' (expected scalar|sse2|avx2|auto)\n", t);
+                return 1;
+            }
+            if (filter_dispatch_init(force_tier) != 0) {
+                fprintf(stderr, "Requested backend '%s' is not supported on this CPU.\n", t);
+                return 1;
+            }
         } else if ((strcmp(argv[i], "-m") == 0 || strcmp(argv[i], "--mode") == 0) && i + 1 < argc) {
             const char *m = argv[++i];
-            if (strcmp(m, "scalar") == 0)      sel = RUN_SCALAR;
+            if (strcmp(m, "dispatch") == 0 || strcmp(m, "auto") == 0) sel = RUN_DISPATCH;
+            else if (strcmp(m, "scalar") == 0) sel = RUN_SCALAR;
             else if (strcmp(m, "simd") == 0)   sel = RUN_SIMD;
             else if (strcmp(m, "avx2") == 0)   sel = RUN_AVX2;
             else if (strcmp(m, "both") == 0)   sel = RUN_BOTH;
@@ -478,12 +516,14 @@ int main(int argc, char **argv) {
     }
 
     if (bench_csv_path) {
+        print_dispatch_banner();
         const char *tile = input_path ? input_path : "tests/images/photo_real_512x512.pgm";
         return (bench_phase7_suite(tile, bench_csv_path,
                                    brightness, contrast_pct, warmup, iters) == 0) ? 0 : 1;
     }
 
     if (bench_align) {
+        print_dispatch_banner();
         bench_compare_alignment(512, 512, iters);
         bench_compare_alignment(2048, 2048, iters);
         return 0;
@@ -494,6 +534,7 @@ int main(int argc, char **argv) {
             print_usage(argv[0]);
             return 1;
         }
+        print_dispatch_banner();
         return run_apply_all(input_path, sel, brightness, contrast_pct, iters);
     }
 
@@ -506,6 +547,7 @@ int main(int argc, char **argv) {
         if (!src) {
             return 1;
         }
+        print_dispatch_banner();
         bench_all_filters(src, brightness, contrast_pct, iters);
         pgm_free(src);
         return 0;
@@ -521,6 +563,7 @@ int main(int argc, char **argv) {
         output_path = default_output_path(filter);
     }
 
+    print_dispatch_banner();
     return run_once(input_path, output_path, filter, sel,
                     brightness, contrast_pct, iters);
 }

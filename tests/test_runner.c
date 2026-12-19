@@ -754,7 +754,88 @@ int main(int argc, char **argv) {
             failures++;
         }
 
-        printf("Note: All 5 scalar, SSE2, AVX2 & C ref filters verified byte-for-byte including band splits.\n");
+        /* Phase 11 Checkpoint: CPUID detection, dispatch table, and --force equivalence */
+        printf("[TEST] phase11_cpu_dispatch (CPUID/XGETBV SSE2=%s AVX2=%s)... ",
+               cpu_supports_sse2() ? "YES" : "NO",
+               cpu_supports_avx2() ? "YES" : "NO");
+        int disp_fail = 0;
+        if (filter_dispatch_init(SIMD_TIER_AUTO) != 0 ||
+            !g_filter_dispatch.initialized ||
+            g_filter_dispatch.is_forced != 0 ||
+            !g_filter_dispatch.invert || !g_filter_dispatch.sobel ||
+            !g_filter_dispatch.gaussian || !g_filter_dispatch.sharpen ||
+            !g_filter_dispatch.brightness_contrast) {
+            disp_fail++;
+        }
+
+        SimdTier expected_auto = cpu_supports_avx2() ? SIMD_TIER_AVX2
+                               : (cpu_supports_sse2() ? SIMD_TIER_SSE2 : SIMD_TIER_SCALAR);
+        if (g_filter_dispatch.detected_tier != expected_auto ||
+            g_filter_dispatch.active_tier != expected_auto) {
+            disp_fail++;
+        }
+
+        const char *disp_imgs[2] = {
+            "tests/images/odd_17x13.pgm",
+            "tests/images/photo_real_512x512.pgm"
+        };
+        SimdTier tiers[4] = {
+            SIMD_TIER_AUTO, SIMD_TIER_SCALAR, SIMD_TIER_SSE2, SIMD_TIER_AVX2
+        };
+        int n_tiers = cpu_supports_avx2() ? 4 : 3;
+
+        for (size_t im = 0; im < 2; im++) {
+            PGMImage *src = pgm_load(disp_imgs[im]);
+            if (!src) {
+                disp_fail++;
+                continue;
+            }
+            PGMImage *ref_out = pgm_create(src->width, src->height, 255);
+            PGMImage *disp_out = pgm_create(src->width, src->height, 255);
+            if (!ref_out || !disp_out) {
+                pgm_free(src);
+                pgm_free(ref_out);
+                pgm_free(disp_out);
+                disp_fail++;
+                continue;
+            }
+
+            for (size_t f = 0; f < num_filters; f++) {
+                FilterType ft = kFilters[f].type;
+                run_c_reference_band(ft, src->data, ref_out->data,
+                                     src->width, src->height, 0, src->height,
+                                     brightness, contrast_pct);
+                for (int t = 0; t < n_tiers; t++) {
+                    if (filter_dispatch_init(tiers[t]) != 0) {
+                        disp_fail++;
+                        continue;
+                    }
+                    SimdTier want = (tiers[t] == SIMD_TIER_AUTO) ? expected_auto : tiers[t];
+                    if (g_filter_dispatch.active_tier != want ||
+                        g_filter_dispatch.is_forced != (tiers[t] != SIMD_TIER_AUTO)) {
+                        disp_fail++;
+                    }
+                    filter_dispatch_apply(ft, src->data, disp_out->data,
+                                          src->width, src->height, 0, src->height,
+                                          brightness, contrast_pct);
+                    if (verify_exact("dispatch_tier", disp_out, ref_out) != 0) {
+                        disp_fail++;
+                    }
+                }
+            }
+            pgm_free(src);
+            pgm_free(ref_out);
+            pgm_free(disp_out);
+        }
+        filter_dispatch_init(SIMD_TIER_AUTO);
+        if (disp_fail == 0) {
+            printf("PASS\n");
+        } else {
+            printf("FAIL (%d check(s))\n", disp_fail);
+            failures++;
+        }
+
+        printf("Note: All 5 scalar, SSE2, AVX2 & C ref filters verified byte-for-byte including band splits and dispatch.\n");
     }
 
     printf("=== Summary: %zu/%zu image suites %s ===\n",
