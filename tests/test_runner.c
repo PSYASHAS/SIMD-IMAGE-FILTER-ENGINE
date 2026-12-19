@@ -1,3 +1,4 @@
+#include "analyze.h"
 #include "bench.h"
 #include "c_autovec.h"
 #include "filters.h"
@@ -7,6 +8,7 @@
 #include "ref_filters.h"
 
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1176,7 +1178,119 @@ int main(int argc, char **argv) {
             failures++;
         }
 
-        printf("Note: All 5 filters, dispatch tiers, MT modes, pipelines & fused kernels verified.\n");
+        /* Phase 15 Checkpoint: Adaptive Image Analysis (ASM == C ref, MT reduction,
+         * and directional sanity on dark, bright, noisy, blurred, clean images) */
+        printf("[TEST] phase15_analyze (SSE2 ASM vs ref, MT sums, 5 image types)... ");
+        int an_fail = 0;
+
+        /* 1. Exact bit-for-bit integer sum parity between analyze_band_simd and analyze_band_ref */
+        mt_set_small_threshold(0);
+        for (size_t i = 0; i < num_cases; i++) {
+            PGMImage *src = pgm_load(kTestCases[i].input_path);
+            if (!src) {
+                an_fail++;
+                continue;
+            }
+            AnalyzeBandStats ref_b, simd_b;
+            analyze_band_ref(src->data, &ref_b, src->width, src->height, 0, src->height);
+            analyze_band_simd(src->data, &simd_b, src->width, src->height, 0, src->height);
+            if (memcmp(&ref_b, &simd_b, sizeof(ref_b)) != 0) {
+                fprintf(stderr, "\n  [FAIL] analyze exact mismatch on %s\n", kTestCases[i].name);
+                an_fail++;
+            }
+
+            /* Partial-band parity (1..h-1 and h/2..h) */
+            if (src->height >= 3) {
+                int mid = src->height / 2;
+                analyze_band_ref(src->data, &ref_b, src->width, src->height, mid, src->height);
+                analyze_band_simd(src->data, &simd_b, src->width, src->height, mid, src->height);
+                if (memcmp(&ref_b, &simd_b, sizeof(ref_b)) != 0) {
+                    an_fail++;
+                }
+            }
+
+            /* Multi-threaded analyze_image across 1, 2, 3, 5, 8 threads vs ref */
+            ImageStats st_ref, st_mt;
+            if (analyze_image_ref(src, &st_ref) != 0) an_fail++;
+            const int an_threads[5] = {1, 2, 3, 5, 8};
+            for (int t = 0; t < 5; t++) {
+                if (analyze_image(src, &st_mt, an_threads[t], 1) != 0 ||
+                    fabs(st_mt.mean - st_ref.mean) > 1e-12 ||
+                    fabs(st_mt.contrast - st_ref.contrast) > 1e-12 ||
+                    fabs(st_mt.noise - st_ref.noise) > 1e-12 ||
+                    fabs(st_mt.sharpness - st_ref.sharpness) > 1e-12) {
+                    an_fail++;
+                }
+            }
+            pgm_free(src);
+        }
+
+        /* 2. Directional sanity across 5 image categories: dark, bright, noisy, blurred, clean */
+        PGMImage *clean = pgm_load("tests/images/photo_real_512x512.pgm");
+        PGMImage *grad  = pgm_load("tests/images/gradient_256x256.pgm");
+        PGMImage *noisy_g = pgm_load("tests/images/noisy_256x256.pgm");
+        if (!clean || !grad || !noisy_g) {
+            an_fail++;
+        } else {
+            int w = clean->width, h = clean->height;
+            PGMImage *dark    = pgm_create(w, h, 255);
+            PGMImage *bright  = pgm_create(w, h, 255);
+            PGMImage *blurred = pgm_create(w, h, 255);
+            PGMImage *noisy_p = pgm_create(w, h, 255);
+            if (!dark || !bright || !blurred || !noisy_p) {
+                an_fail++;
+            } else {
+                ref_bc(clean->data, dark->data,   w, h, 0, h, -90, 100);
+                ref_bc(clean->data, bright->data, w, h, 0, h, +90, 100);
+                ref_gauss(clean->data, blurred->data, w, h, 0, h);
+                for (int y = 0; y < h; y++) {
+                    for (int x = 0; x < w; x++) {
+                        int n = (((x * 37 + y * 91) ^ (x * y)) & 63) - 32;
+                        int v = (int)clean->data[(size_t)y * (size_t)w + (size_t)x] + n;
+                        if (v < 0) v = 0;
+                        if (v > 255) v = 255;
+                        noisy_p->data[(size_t)y * (size_t)w + (size_t)x] = (uint8_t)v;
+                    }
+                }
+
+                ImageStats s_clean, s_dark, s_bright, s_blur, s_noisy, s_grad, s_n256;
+                analyze_image(clean,   &s_clean,  4, 1);
+                analyze_image(dark,    &s_dark,   4, 1);
+                analyze_image(bright,  &s_bright, 4, 1);
+                analyze_image(blurred, &s_blur,   4, 1);
+                analyze_image(noisy_p, &s_noisy,  4, 1);
+                analyze_image(grad,    &s_grad,   4, 1);
+                analyze_image(noisy_g, &s_n256,   4, 1);
+
+                /* Expected trends:
+                 * - dark.mean < clean.mean < bright.mean
+                 * - blurred.sharpness < clean.sharpness
+                 * - blurred.noise < clean.noise < noisy.noise
+                 * - smooth gradient noise < noisy_256x256 noise */
+                if (!(s_dark.mean < s_clean.mean && s_clean.mean < s_bright.mean)) an_fail++;
+                if (!(s_blur.sharpness < s_clean.sharpness)) an_fail++;
+                if (!(s_blur.noise < s_clean.noise && s_clean.noise < s_noisy.noise)) an_fail++;
+                if (!(s_grad.noise < 1.0 && s_n256.noise > s_grad.noise * 10.0)) an_fail++;
+            }
+            pgm_free(dark);
+            pgm_free(bright);
+            pgm_free(blurred);
+            pgm_free(noisy_p);
+        }
+        pgm_free(clean);
+        pgm_free(grad);
+        pgm_free(noisy_g);
+
+        mt_set_small_threshold(MT_DEFAULT_THRESHOLD);
+        mt_pool_shutdown();
+        if (an_fail == 0) {
+            printf("PASS\n");
+        } else {
+            printf("FAIL (%d check(s))\n", an_fail);
+            failures++;
+        }
+
+        printf("Note: All 5 filters, dispatch, MT, pipelines, fusion & analysis verified.\n");
     }
 
     printf("=== Summary: %zu/%zu image suites %s ===\n",

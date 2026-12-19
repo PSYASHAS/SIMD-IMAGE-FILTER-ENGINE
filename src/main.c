@@ -1,3 +1,4 @@
+#include "analyze.h"
 #include "bench.h"
 #include "filters.h"
 #include "mt.h"
@@ -164,6 +165,7 @@ static void print_menu(RunSelection sel, const char *input_path) {
     printf("8. Toggle Execution Mode   (Dispatch / Scalar / SSE2 / AVX2 / Compare)\n");
     printf("9. Change Input PGM Path\n");
     printf("10. Run Filter Pipeline    (-> output/pipeline.pgm)\n");
+    printf("11. Analyze Image Metrics  (Mean / Contrast / Noise / Sharpness)\n");
     printf("0. Exit\n");
     printf("==============================================\n");
 }
@@ -173,6 +175,7 @@ static void print_usage(const char *prog) {
     printf("  %s                          Interactive menu mode\n", prog);
     printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [--threads N] [--force scalar|sse2|avx2|auto] [-m hybrid|mimd|dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --pipeline <stages|photo-enhance> -i <in.pgm> [-o <out.pgm>] [--fuse | --fuse-compare] [--threads N] [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --analyze -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto]\n", prog);
     printf("  %s --apply-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-m hybrid|mimd|dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-csv <out.csv> [--threads N] [--force scalar|sse2|avx2|auto] [-i <tile.pgm>] [-n runs] [-w warmup] [-b delta] [-c pct]\n", prog);
@@ -428,6 +431,29 @@ static int run_pipeline_once(const char *input_path, const char *output_path,
     return 0;
 }
 
+static int run_analyze_once(const char *input_path, int nthreads) {
+    PGMImage *src = pgm_load(input_path);
+    if (!src) {
+        return 1;
+    }
+    int use_simd = (g_filter_dispatch.active_tier != SIMD_TIER_SCALAR);
+    ImageStats stats;
+    uint64_t t0 = bench_now_ns();
+    int rc = analyze_image(src, &stats, nthreads, use_simd);
+    uint64_t t1 = bench_now_ns();
+    if (rc != 0) {
+        pgm_free(src);
+        return 1;
+    }
+    printf("Input: %s (%d x %d) | Backend: %s (%d threads)\n",
+           input_path, src->width, src->height,
+           use_simd ? "SSE2" : "Scalar C", nthreads);
+    analyze_print_stats(NULL, &stats);
+    printf("Analysis time: %.4f ms\n", (double)(t1 - t0) / 1e6);
+    pgm_free(src);
+    return 0;
+}
+
 static int run_interactive(void) {
     char input_path[512] = "tests/images/photo_real_512x512.pgm";
     char line[512];
@@ -438,12 +464,12 @@ static int run_interactive(void) {
     for (;;) {
         int choice = -1;
         print_menu(sel, input_path);
-        printf("Select option [0-10]: ");
+        printf("Select option [0-11]: ");
         if (!read_line_trimmed(line, sizeof(line))) {
             return 0; /* clean exit on EOF */
         }
-        if (parse_int_strict(line, 0, 10, &choice) != 0) {
-            fprintf(stderr, "Invalid selection '%s' (enter 0..10).\n", line);
+        if (parse_int_strict(line, 0, 11, &choice) != 0) {
+            fprintf(stderr, "Invalid selection '%s' (enter 0..11).\n", line);
             continue;
         }
         if (choice == 0) {
@@ -527,6 +553,13 @@ static int run_interactive(void) {
             continue;
         }
 
+        if (choice == 11) {
+            int nt = (sel == RUN_SCALAR || sel == RUN_SIMD || sel == RUN_AVX2 || sel == RUN_DISPATCH)
+                     ? 1 : mt_get_default_threads();
+            run_analyze_once(input_path, nt);
+            continue;
+        }
+
         FilterType filter = (FilterType)choice;
         run_once(input_path, default_output_path(filter), filter, sel,
                  brightness, contrast_pct, 50);
@@ -555,6 +588,7 @@ int main(int argc, char **argv) {
     int bench_align = 0;
     int fuse = 0;
     int compare_fuse = 0;
+    int analyze_only = 0;
     int iters = 25;
     int warmup = 5;
     int brightness = 20;
@@ -576,6 +610,8 @@ int main(int argc, char **argv) {
             fuse = 1;
         } else if (strcmp(argv[i], "--fuse-compare") == 0) {
             compare_fuse = 1;
+        } else if (strcmp(argv[i], "--analyze") == 0) {
+            analyze_only = 1;
         } else if ((strcmp(argv[i], "--pipeline") == 0 || strcmp(argv[i], "--preset") == 0) && i + 1 < argc) {
             pipeline_spec = argv[++i];
         } else if (strcmp(argv[i], "--bench-csv") == 0 && i + 1 < argc) {
@@ -664,6 +700,20 @@ int main(int argc, char **argv) {
             output_path = "output/copy.pgm";
         }
         return run_copy_roundtrip(input_path, output_path);
+    }
+
+    if (analyze_only) {
+        if (!input_path) {
+            print_usage(argv[0]);
+            return 1;
+        }
+        int nt = (sel == RUN_SCALAR || sel == RUN_SIMD || sel == RUN_AVX2 || sel == RUN_DISPATCH)
+                 ? 1 : mt_get_default_threads();
+        if (requested_threads > 0) {
+            nt = requested_threads;
+        }
+        print_dispatch_banner();
+        return run_analyze_once(input_path, nt);
     }
 
     if (pipeline_spec) {

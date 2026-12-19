@@ -24,7 +24,7 @@ else
     MKDIR_P      := mkdir -p
     PTHREAD_FLAG := -pthread
     CFLAGS       += $(PTHREAD_FLAG)
-    LDFLAGS      += $(PTHREAD_FLAG)
+    LDFLAGS      += $(PTHREAD_FLAG) -lm
 endif
 
 NASMFLAGS := $(NASM_FMT) -Iinclude/
@@ -33,7 +33,7 @@ BUILD_DIR := build
 TARGET    := simd_filter$(EXE_EXT)
 TEST_BIN  := test_runner$(EXE_EXT)
 
-C_LIB_SRCS := src/pgm.c src/bench.c src/ref_filters.c src/c_autovec.c src/dispatch.c src/mt.c src/pipeline.c
+C_LIB_SRCS := src/pgm.c src/bench.c src/ref_filters.c src/c_autovec.c src/dispatch.c src/mt.c src/pipeline.c src/analyze.c
 ASM_SRCS   := $(wildcard src/*.asm)
 
 C_LIB_OBJS := $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(C_LIB_SRCS))
@@ -50,7 +50,7 @@ debug: NASMFLAGS += $(NASM_DBG)
 debug: clean all $(TEST_BIN)
 
 tsan: CFLAGS := -Wall -Wextra -Werror -g -O1 -pthread -fsanitize=thread -std=c11 -Iinclude
-tsan: LDFLAGS := -pthread -fsanitize=thread
+tsan: LDFLAGS := -pthread -fsanitize=thread -lm
 tsan: clean $(TEST_BIN)
 	TSAN_OPTIONS=allocator_may_return_null=1 ./$(TEST_BIN)
 
@@ -91,6 +91,7 @@ test: $(TARGET) $(TEST_BIN)
 	./$(TARGET) --pipeline gauss,bc,sharpen -i tests/images/odd_17x13.pgm -o output/_test_pipe.pgm -b 20 -c 120 -n 2
 	./$(TARGET) --pipeline photo-enhance -i tests/images/odd_17x13.pgm -o output/_test_pipe.pgm --fuse -b 15 -c 120 -n 2
 	./$(TARGET) --pipeline photo-enhance -i tests/images/odd_17x13.pgm -o output/_test_pipe.pgm --fuse-compare -b 15 -c 120 -n 2
+	./$(TARGET) --analyze -i tests/images/photo_real_512x512.pgm
 	rm -f output/_test_copy.pgm output/_test_pipe.pgm output/inverted.pgm output/sobel.pgm output/blurred.pgm output/sharpened.pgm output/adjusted.pgm
 
 bench: $(TARGET)
