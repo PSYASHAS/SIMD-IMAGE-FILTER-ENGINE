@@ -5,6 +5,7 @@
 #include "mt.h"
 #include "pgm.h"
 #include "pipeline.h"
+#include "quality.h"
 #include "ref_filters.h"
 
 #include <ctype.h>
@@ -168,6 +169,7 @@ static void print_menu(RunSelection sel, const char *input_path) {
     printf("10. Run Filter Pipeline    (-> output/pipeline.pgm)\n");
     printf("11. Analyze Image Metrics  (Mean / Contrast / Noise / Sharpness)\n");
     printf("12. Auto-Enhance Image     (Analyze -> Decide -> Fused MT, -> output/auto.pgm)\n");
+    printf("13. Quality Metrics Table  (Before/After PSNR & SSIM + Equivalence)\n");
     printf("0. Exit\n");
     printf("==============================================\n");
 }
@@ -179,6 +181,8 @@ static void print_usage(const char *prog) {
     printf("  %s --pipeline <stages|photo-enhance> -i <in.pgm> [-o <out.pgm>] [--fuse | --fuse-compare] [--threads N] [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --analyze -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto]\n", prog);
     printf("  %s --auto -i <in.pgm> [-o <out.pgm>] [--threads N] [--force scalar|sse2|avx2|auto]\n", prog);
+    printf("  %s --quality [-i <clean.pgm>] [--threads N]\n", prog);
+    printf("  %s --psnr <ref.pgm> <test.pgm>\n", prog);
     printf("  %s --apply-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-m hybrid|mimd|dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-csv <out.csv> [--threads N] [--force scalar|sse2|avx2|auto] [-i <tile.pgm>] [-n runs] [-w warmup] [-b delta] [-c pct]\n", prog);
@@ -512,12 +516,12 @@ static int run_interactive(void) {
     for (;;) {
         int choice = -1;
         print_menu(sel, input_path);
-        printf("Select option [0-12]: ");
+        printf("Select option [0-13]: ");
         if (!read_line_trimmed(line, sizeof(line))) {
             return 0; /* clean exit on EOF */
         }
-        if (parse_int_strict(line, 0, 12, &choice) != 0) {
-            fprintf(stderr, "Invalid selection '%s' (enter 0..12).\n", line);
+        if (parse_int_strict(line, 0, 13, &choice) != 0) {
+            fprintf(stderr, "Invalid selection '%s' (enter 0..13).\n", line);
             continue;
         }
         if (choice == 0) {
@@ -613,6 +617,12 @@ static int run_interactive(void) {
             run_auto_once(input_path, "output/auto.pgm", nt);
             continue;
         }
+        if (choice == 13) {
+            int nt = (sel == RUN_SCALAR || sel == RUN_SIMD || sel == RUN_AVX2 || sel == RUN_DISPATCH)
+                     ? 1 : mt_get_default_threads();
+            quality_run_suite(input_path, nt);
+            continue;
+        }
 
         FilterType filter = (FilterType)choice;
         run_once(input_path, default_output_path(filter), filter, sel,
@@ -632,6 +642,8 @@ int main(int argc, char **argv) {
     const char *output_path = NULL;
     const char *bench_csv_path = NULL;
     const char *pipeline_spec = NULL;
+    const char *psnr_ref_path = NULL;
+    const char *psnr_test_path = NULL;
     int filter_id = 1;
     RunSelection sel = RUN_MT;
     SimdTier force_tier = SIMD_TIER_AUTO;
@@ -644,6 +656,7 @@ int main(int argc, char **argv) {
     int compare_fuse = 0;
     int analyze_only = 0;
     int auto_mode = 0;
+    int quality_mode = 0;
     int iters = 25;
     int warmup = 5;
     int brightness = 20;
@@ -669,6 +682,11 @@ int main(int argc, char **argv) {
             analyze_only = 1;
         } else if (strcmp(argv[i], "--auto") == 0) {
             auto_mode = 1;
+        } else if (strcmp(argv[i], "--quality") == 0) {
+            quality_mode = 1;
+        } else if (strcmp(argv[i], "--psnr") == 0 && i + 2 < argc) {
+            psnr_ref_path = argv[++i];
+            psnr_test_path = argv[++i];
         } else if ((strcmp(argv[i], "--pipeline") == 0 || strcmp(argv[i], "--preset") == 0) && i + 1 < argc) {
             pipeline_spec = argv[++i];
         } else if (strcmp(argv[i], "--bench-csv") == 0 && i + 1 < argc) {
@@ -757,6 +775,35 @@ int main(int argc, char **argv) {
             output_path = "output/copy.pgm";
         }
         return run_copy_roundtrip(input_path, output_path);
+    }
+
+    if (psnr_ref_path && psnr_test_path) {
+        PGMImage *ref_img = pgm_load(psnr_ref_path);
+        PGMImage *test_img = pgm_load(psnr_test_path);
+        if (!ref_img || !test_img) {
+            pgm_free(ref_img);
+            pgm_free(test_img);
+            return 1;
+        }
+        QualityMetrics qm;
+        if (quality_compare(ref_img, test_img, &qm) != 0) {
+            fprintf(stderr, "Quality comparison failed (dimension mismatch?).\n");
+            pgm_free(ref_img);
+            pgm_free(test_img);
+            return 1;
+        }
+        printf("Quality Metrics (%s vs %s, %dx%d):\n",
+               psnr_ref_path, psnr_test_path, ref_img->width, ref_img->height);
+        quality_print_metrics("Result", &qm);
+        pgm_free(ref_img);
+        pgm_free(test_img);
+        return 0;
+    }
+
+    if (quality_mode) {
+        int nt = (requested_threads > 0) ? requested_threads : mt_get_default_threads();
+        print_dispatch_banner();
+        return (quality_run_suite(input_path, nt) == 0) ? 0 : 1;
     }
 
     if (auto_mode) {

@@ -6,6 +6,7 @@
 #include "mt.h"
 #include "pgm.h"
 #include "pipeline.h"
+#include "quality.h"
 #include "ref_filters.h"
 
 #include <limits.h>
@@ -1420,7 +1421,107 @@ int main(int argc, char **argv) {
             failures++;
         }
 
-        printf("Note: All 5 filters, dispatch, MT, pipelines, fusion, analysis & adaptive layer verified.\n");
+        /* Phase 17 Checkpoint: PSNR/SSIM unit math, backend equivalence, recovery direction */
+        printf("[TEST] phase17_quality (MSE/PSNR/SSIM, equivalence, before/after recovery)... ");
+        int q_fail = 0;
+        {
+            PGMImage *clean = pgm_load("tests/images/photo_real_512x512.pgm");
+            PGMImage *t1 = pgm_load("tests/images/tiny_1x1.pgm");
+            PGMImage *t3 = pgm_load("tests/images/tiny_3x3.pgm");
+            if (!clean || !t1 || !t3) {
+                q_fail++;
+            } else {
+                int w = clean->width, h = clean->height;
+                QualityMetrics m;
+
+                /* 1. Identical images: MSE=0, PSNR=inf, SSIM=1.0 */
+                if (quality_compare(clean, clean, &m) != 0 ||
+                    m.mse != 0.0 || !isinf(m.psnr_db) || m.ssim != 1.0 || !m.is_identical) {
+                    q_fail++;
+                }
+
+                /* 2. Sub-8x8 global SSIM fallback */
+                if (quality_compare(t1, t1, &m) != 0 || m.ssim != 1.0 || !isinf(m.psnr_db)) q_fail++;
+                if (quality_compare(t3, t3, &m) != 0 || m.ssim != 1.0 || !isinf(m.psnr_db)) q_fail++;
+
+                /* 3. Known MSE/PSNR: constant +10 shift on uniform 100 image -> MSE=100, PSNR=28.1308 dB */
+                PGMImage *u1 = pgm_create(16, 16, 255);
+                PGMImage *u2 = pgm_create(16, 16, 255);
+                if (!u1 || !u2) {
+                    q_fail++;
+                } else {
+                    memset(u1->data, 100, 256);
+                    memset(u2->data, 110, 256);
+                    double exp_psnr = 10.0 * log10((255.0 * 255.0) / 100.0);
+                    if (quality_compare(u1, u2, &m) != 0 ||
+                        fabs(m.mse - 100.0) > 1e-9 ||
+                        fabs(m.psnr_db - exp_psnr) > 1e-6 ||
+                        m.is_identical != 0) {
+                        q_fail++;
+                    }
+                }
+                pgm_free(u1);
+                pgm_free(u2);
+
+                /* 4. Scalar vs SSE2 vs AVX2 vs Fused equivalence via PSNR/SSIM */
+                PGMImage *out_s = pgm_create(w, h, 255);
+                PGMImage *out_v = pgm_create(w, h, 255);
+                PGMImage *tmp = pgm_create(w, h, 255);
+                if (!out_s || !out_v || !tmp) {
+                    q_fail++;
+                } else {
+                    gaussian_scalar(clean->data, out_s->data, w, h, 0, h);
+                    gaussian_simd(clean->data, out_v->data, w, h, 0, h);
+                    if (quality_compare(out_s, out_v, &m) != 0 || !m.is_identical || m.ssim != 1.0) q_fail++;
+                    if (cpu_supports_avx2()) {
+                        gaussian_avx2(clean->data, out_v->data, w, h, 0, h);
+                        if (quality_compare(out_s, out_v, &m) != 0 || !m.is_identical || m.ssim != 1.0) q_fail++;
+                    }
+                    FilterPipeline pe;
+                    pipeline_init_photo_enhance(&pe, 15, 120);
+                    pipeline_execute_mode(&pe, clean->data, out_s->data, tmp->data, w, h, 4, 0, NULL);
+                    pipeline_execute_mode(&pe, clean->data, out_v->data, tmp->data, w, h, 4, 1, NULL);
+                    if (quality_compare(out_s, out_v, &m) != 0 || !m.is_identical || m.ssim != 1.0) q_fail++;
+
+                    /* 5. Auto-enhance moves degraded dark/bright images strictly closer to clean */
+                    ref_bc(clean->data, tmp->data, w, h, 0, h, -65, 100);
+                    QualityMetrics mb, ma;
+                    quality_compare(clean, tmp, &mb);
+                    adaptive_run(tmp, out_v, 4, 1, NULL, NULL);
+                    quality_compare(clean, out_v, &ma);
+                    if (!(ma.psnr_db > mb.psnr_db && ma.ssim > mb.ssim)) q_fail++;
+
+                    ref_bc(clean->data, tmp->data, w, h, 0, h, +90, 100);
+                    quality_compare(clean, tmp, &mb);
+                    adaptive_run(tmp, out_v, 4, 1, NULL, NULL);
+                    quality_compare(clean, out_v, &ma);
+                    if (!(ma.psnr_db > mb.psnr_db && ma.ssim > mb.ssim)) q_fail++;
+
+                    /* Blurred clean photo -> sharpen raises PSNR and SSIM */
+                    ref_gauss(clean->data, tmp->data, w, h, 0, h);
+                    quality_compare(clean, tmp, &mb);
+                    adaptive_run(tmp, out_v, 4, 1, NULL, NULL);
+                    quality_compare(clean, out_v, &ma);
+                    if (!(ma.psnr_db > mb.psnr_db && ma.ssim > mb.ssim)) q_fail++;
+                }
+                pgm_free(out_s);
+                pgm_free(out_v);
+                pgm_free(tmp);
+            }
+            pgm_free(clean);
+            pgm_free(t1);
+            pgm_free(t3);
+        }
+
+        mt_pool_shutdown();
+        if (q_fail == 0) {
+            printf("PASS\n");
+        } else {
+            printf("FAIL (%d check(s))\n", q_fail);
+            failures++;
+        }
+
+        printf("Note: All 5 filters, dispatch, MT, pipelines, fusion, analysis, adaptive & quality verified.\n");
     }
 
     printf("=== Summary: %zu/%zu image suites %s ===\n",
