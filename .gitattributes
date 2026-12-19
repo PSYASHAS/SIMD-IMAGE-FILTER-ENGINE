@@ -1,5 +1,6 @@
 # Prevent line-ending mangling on binary PGM images and Linux shell scripts
 *.pgm binary
+*.pptx binary
 *.sh text eol=lf
 *.asm text eol=lf
 *.inc text eol=lf
