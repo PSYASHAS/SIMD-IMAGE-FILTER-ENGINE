@@ -70,24 +70,61 @@ chmod +x scripts/setup_ubuntu.sh
 
 Packages installed: `build-essential`, `nasm`, `gcc`, `make`, `gdb`, `imagemagick`.
 
-## Build, Test & Benchmark
+## Build Flags & Targets
 
-```bash
-make          # Build simd_filter
-make test     # Run full byte-exact ASM vs C reference + PGM I/O test suite
-make debug    # Build with DWARF (Linux) / CV8 (Windows) debug symbols for gdb
-```
+This engine uses **POSIX threads (`-pthread`)** instead of OpenMP (`-fopenmp`) for explicit persistent thread-pool lifecycle control, 64-byte cache-line isolated worker slots, and zero per-call thread creation overhead.
 
-### Usage
+| Target | Key Compiler / Linker Flags | Purpose |
+| :--- | :--- | :--- |
+| `make` | `-Wall -Wextra -Werror -O2 -std=c11 -Iinclude -pthread -lm` | Optimized release build (`simd_filter`). `ref_filters.c` uses `-fno-tree-vectorize`; `c_autovec.c` uses `-O3 -msse2 -ftree-vectorize`. |
+| `make debug` | `-g -O0 -pthread -lm` + NASM `-g -F dwarf` | Debug symbols for GDB inspection. |
+| `make tsan` | `-g -O1 -pthread -fsanitize=thread -lm` | Isolated ThreadSanitizer build (`build_tsan/test_runner_tsan`) with `TSAN_OPTIONS=allocator_may_return_null=1`. |
+| `make test` | Release + isolated TSan | Runs `test_runner` (C ref vs all variants, band split, dispatch, MT, pipeline, fusion, analyzer, adaptive rules, PSNR/SSIM, error/tiny-band guards), CLI checks + error-path checks (bad `--threads`, bad `--pipeline`, `1×1` MT), **and** `make tsan`. |
+| `make bench` | Release | Phase 7 multi-size median benchmark (`benchmarks/benchmark_results.csv`). |
+| `make bench-phase18` | Release | Phase 18 extended dashboard benchmark (`benchmarks/phase18_extended.csv`, 5 warm-ups + 25 timed runs, wall + `CLOCK_PROCESS_CPUTIME_ID`). |
+| `make clean` | — | Removes `build/`, `build_tsan/`, binaries, and temporary `_test_*.pgm` outputs. |
 
-Interactive menu (`1–9`, `0` to exit — includes runtime Scalar / SSE2 / AVX2 / Compare toggle and Apply-All batch mode):
+## Usage
+
+### Interactive Menu (`0–15`)
 ```bash
 ./simd_filter
 ```
+- `1–5`: Single filter (Inversion, Sobel, Gaussian, Sharpening, Brightness/Contrast)
+- `6`: Apply All Filters batch (`output/*.pgm`)
+- `7`: Benchmark Mode (quick image table, `movdqa`/`movdqu` alignment, or Phase 18 extended CSV)
+- `8`: Toggle Execution Mode (`Compare / Hybrid / 1T Dispatch / Scalar / SSE2 / AVX2`)
+- `9`: Change Input PGM Path (auto-normalizes Windows paths like `C:\...` to `/mnt/c/...` in WSL2)
+- `10`: Custom Filter Pipeline (`gauss,bc,sharpen`, `photo-enhance`, unfused / fused / compare)
+- `11`: Analyze Image Metrics (`{ mean, contrast, noise, sharpness }`)
+- `12`: Auto-Enhance Image (analyze → adaptive decision → fused MT pipeline)
+- `13`: Quality Metrics Table (Phase 17 Before/After PSNR & SSIM + equivalence)
+- `14`: Set Thread Count (`1..64`, Enter for detected logical cores)
+- `15`: Select SIMD Variant (`auto` / `scalar` / `sse2` / `avx2`)
 
-Single filter & comparison (supports `-m scalar|simd|avx2|both|ref`):
+### Command-Line Interface
+
+Single filter with mode, thread count, and backend override:
 ```bash
+./simd_filter -i tests/images/photo_real_512x512.pgm -f 2 -m hybrid --threads 12 --force auto -n 200 -o output/sobel.pgm
 ./simd_filter -i tests/images/photo_real_512x512.pgm -f 2 -m both -n 200 -o output/sobel.pgm
+```
+Supported `-m` modes: `hybrid` (`mt`), `mimd`, `dispatch` (`auto`), `scalar`, `simd` (SSE2), `avx2`, `both`, `ref`.  
+Supported `--force` tiers: `auto`, `scalar`, `sse2`, `avx2`.
+
+Custom filter pipeline & Phase 14 fusion comparison:
+```bash
+./simd_filter --pipeline gauss,bc,sharpen -i tests/images/photo_real_512x512.pgm -o output/pipeline.pgm -b 15 -c 120 --threads 12
+./simd_filter --pipeline photo-enhance -i tests/images/photo_real_512x512.pgm -o output/pipeline.pgm --fuse
+./simd_filter --pipeline photo-enhance -i tests/images/photo_real_512x512.pgm --fuse-compare
+```
+
+Adaptive image analysis, auto-enhance, and PSNR/SSIM quality metrics:
+```bash
+./simd_filter --analyze -i tests/images/photo_real_512x512.pgm --threads 12
+./simd_filter --auto -i tests/images/photo_real_512x512.pgm -o output/auto.pgm --threads 12
+./simd_filter --quality -i tests/images/photo_real_512x512.pgm
+./simd_filter --psnr tests/images/photo_real_512x512.pgm output/auto.pgm
 ```
 
 Apply all 5 filters in batch (`inverted.pgm`, `sobel.pgm`, `blurred.pgm`, `sharpened.pgm`, `adjusted.pgm`):
@@ -95,15 +132,11 @@ Apply all 5 filters in batch (`inverted.pgm`, `sobel.pgm`, `blurred.pgm`, `sharp
 ./simd_filter --apply-all -i tests/images/photo_real_512x512.pgm -m avx2 -n 50
 ```
 
-Benchmark all 5 filters on an image (quick average):
+Benchmarking & plotting (Phase 7 + Phase 18):
 ```bash
 ./simd_filter --bench-all -i tests/images/photo_real_512x512.pgm -n 200
-```
-
-Run the **Phase 7** multi-size median benchmark (`512²`, `2048²`, `4096²`, 5 warmups discarded + 25 timed runs, comparing Scalar C `-O2 -fno-tree-vectorize`, Scalar ASM, SSE2 SIMD ASM, and GCC AutoVec C `-O3`) and plot results:
-```bash
-make bench
-python3 scripts/plot_benchmarks.py
+make bench && python3 scripts/plot_benchmarks.py
+make bench-phase18 && python3 scripts/plot_phase18.py
 ```
 
 Compare `movdqa` (16-byte aligned) vs `movdqu` (aligned & `+1` misaligned):
@@ -111,15 +144,18 @@ Compare `movdqa` (16-byte aligned) vs `movdqu` (aligned & `+1` misaligned):
 ./simd_filter --bench-align -n 200
 ```
 
-Byte-identical PGM I/O copy check:
+Byte-identical PGM I/O copy check & C reference output:
 ```bash
 ./simd_filter --copy -i tests/images/photo_real_512x512.pgm -o output/copy.pgm
-```
-
-Generate a C reference output:
-```bash
 ./simd_filter -i tests/images/photo_real_512x512.pgm -f 2 -m ref -o output/ref_sobel.pgm
 ```
+
+### Phase 18 Extended Benchmark Highlights (`MaxDiff = 0`, 25 Runs Median, 12T WSL2)
+- Unified dataset: [benchmarks/phase18_extended.csv](benchmarks/phase18_extended.csv) (194 rows covering `modes`, `scalability`, `crossover`, `pipeline`, `quality`, and `equivalence`).
+- Charts: [Modes & Speedup](benchmarks/phase18_modes_speedup.png) | [Throughput (MP/s)](benchmarks/phase18_throughput.png) | [Scalability & CPU Util](benchmarks/phase18_scalability.png) | [Small-Image Crossover](benchmarks/phase18_crossover.png) | [Pipeline & Quality](benchmarks/phase18_pipeline_quality.png).
+- Peak `512²` cache-resident throughput: **41,577 MP/s** (`0.006 ms`, **144.5x**) on Inversion AVX2 (1T).
+- DRAM-bound `4096²` Hybrid (12T AVX2): **9.62x** on Sobel (`43.51 → 4.52 ms`, **3,710 MP/s**); thread scaling flattens at **1.05x–2.00x** vs 1T AVX2 due to shared memory bandwidth (CPU util **544%–690%**).
+- Pipeline fusion `photo-enhance` cuts full-image memory R/W passes from **8 → 2** (**2.36x** faster at `4096²`).
 
 ### Phase 7 Measured Performance (Ubuntu WSL2 `elf64`, Median of 25 Runs, 5 Warmups, `MaxDiff = 0`)
 

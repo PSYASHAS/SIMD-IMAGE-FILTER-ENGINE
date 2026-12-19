@@ -1521,7 +1521,64 @@ int main(int argc, char **argv) {
             failures++;
         }
 
-        printf("Note: All 5 filters, dispatch, MT, pipelines, fusion, analysis, adaptive & quality verified.\n");
+        /* Phase 19 Checkpoint: Error handling (bad pipelines, thread clamps, tiny images < threads) */
+        printf("[TEST] phase19_errors_and_tiny_bands (bad syntax, thread clamps, h<T)... ");
+        int p19_fail = 0;
+        FilterPipeline p19;
+        if (pipeline_parse("   ", 0, 100, &p19) == 0)            p19_fail++;
+        if (pipeline_parse(",gauss", 0, 100, &p19) == 0)         p19_fail++;
+        if (pipeline_parse("gauss,,sharpen", 0, 100, &p19) == 0) p19_fail++;
+        if (pipeline_parse("gauss,invalid", 0, 100, &p19) == 0)  p19_fail++;
+
+        /* Verify invalid thread count setters clamp safely into [1, MT_MAX_THREADS] */
+        int orig_nt = mt_get_default_threads();
+        mt_set_default_threads(0);
+        if (mt_get_default_threads() < 1 || mt_get_default_threads() > MT_MAX_THREADS) p19_fail++;
+        mt_set_default_threads(MT_MAX_THREADS + 100);
+        if (mt_get_default_threads() != MT_MAX_THREADS) p19_fail++;
+        mt_set_default_threads(orig_nt);
+
+        /* Force guard=0 so images with height < nthreads exercise band clamping directly */
+        static const struct { int w; int h; } kTiny[] = {
+            {1, 1}, {1, 17}, {17, 1}, {2, 19}, {3, 3}
+        };
+        mt_set_small_threshold(0);
+        filter_dispatch_init(SIMD_TIER_AUTO);
+        for (size_t i = 0; i < sizeof(kTiny) / sizeof(kTiny[0]); i++) {
+            PGMImage *src = pgm_create(kTiny[i].w, kTiny[i].h, 255);
+            PGMImage *ref_o = pgm_create(kTiny[i].w, kTiny[i].h, 255);
+            PGMImage *mt_o  = pgm_create(kTiny[i].w, kTiny[i].h, 255);
+            if (!src || !ref_o || !mt_o) {
+                pgm_free(src); pgm_free(ref_o); pgm_free(mt_o);
+                p19_fail++;
+                continue;
+            }
+            size_t total = (size_t)kTiny[i].w * (size_t)kTiny[i].h;
+            for (size_t px = 0; px < total; px++) {
+                src->data[px] = (uint8_t)((px * 37 + 13) & 0xFF);
+            }
+            ref_sobel(src->data, ref_o->data, kTiny[i].w, kTiny[i].h, 0, kTiny[i].h);
+            run_filter_mt_ex(FILTER_SOBEL, src->data, mt_o->data,
+                             kTiny[i].w, kTiny[i].h, 0, 100, 12);
+            if (verify_exact("tiny_mt_sobel", mt_o, ref_o) != 0) p19_fail++;
+
+            ref_gauss(src->data, ref_o->data, kTiny[i].w, kTiny[i].h, 0, kTiny[i].h);
+            run_filter_mt_ex(FILTER_GAUSSIAN, src->data, mt_o->data,
+                             kTiny[i].w, kTiny[i].h, 0, 100, 12);
+            if (verify_exact("tiny_mt_gauss", mt_o, ref_o) != 0) p19_fail++;
+
+            pgm_free(src); pgm_free(ref_o); pgm_free(mt_o);
+        }
+        mt_set_small_threshold(MT_DEFAULT_THRESHOLD);
+        mt_pool_shutdown();
+        if (p19_fail == 0) {
+            printf("PASS\n");
+        } else {
+            printf("FAIL (%d check(s))\n", p19_fail);
+            failures++;
+        }
+
+        printf("Note: All 5 filters, dispatch, MT, pipelines, fusion, analysis, adaptive, quality & error guards verified.\n");
     }
 
     printf("=== Summary: %zu/%zu image suites %s ===\n",

@@ -152,9 +152,12 @@ static void print_menu(RunSelection sel, const char *input_path) {
     printf("\n==============================================\n");
     printf("SIMD IMAGE FILTER ENGINE\n");
     printf("Input: %s\n", input_path);
-    printf("CPU  : Detected=%s | Dispatch Table=%s\n",
+    printf("CPU  : Detected=%s | Variant=%s (%s) | Threads=%d (cores=%d)\n",
            filter_dispatch_tier_name(g_filter_dispatch.detected_tier),
-           g_filter_dispatch.active_name);
+           g_filter_dispatch.active_name,
+           g_filter_dispatch.is_forced ? "forced" : "auto",
+           mt_get_default_threads(),
+           mt_default_threads());
     printf("Mode : %s\n", run_selection_name(sel));
     printf("----------------------------------------------\n");
     printf("1. Inversion               (-> output/inverted.pgm)\n");
@@ -170,6 +173,9 @@ static void print_menu(RunSelection sel, const char *input_path) {
     printf("11. Analyze Image Metrics  (Mean / Contrast / Noise / Sharpness)\n");
     printf("12. Auto-Enhance Image     (Analyze -> Decide -> Fused MT, -> output/auto.pgm)\n");
     printf("13. Quality Metrics Table  (Before/After PSNR & SSIM + Equivalence)\n");
+    printf("14. Set Thread Count       (1..%d, current: %d)\n",
+           MT_MAX_THREADS, mt_get_default_threads());
+    printf("15. Select SIMD Variant    (auto / scalar / sse2 / avx2)\n");
     printf("0. Exit\n");
     printf("==============================================\n");
 }
@@ -517,12 +523,12 @@ static int run_interactive(void) {
     for (;;) {
         int choice = -1;
         print_menu(sel, input_path);
-        printf("Select option [0-13]: ");
+        printf("Select option [0-15]: ");
         if (!read_line_trimmed(line, sizeof(line))) {
             return 0; /* clean exit on EOF */
         }
-        if (parse_int_strict(line, 0, 13, &choice) != 0) {
-            fprintf(stderr, "Invalid selection '%s' (enter 0..13).\n", line);
+        if (parse_int_strict(line, 0, 15, &choice) != 0) {
+            fprintf(stderr, "Invalid selection '%s' (enter 0..15).\n", line);
             continue;
         }
         if (choice == 0) {
@@ -598,10 +604,22 @@ static int run_interactive(void) {
             continue;
         }
         if (choice == 7) {
-            PGMImage *src = pgm_load(input_path);
-            if (src) {
-                bench_all_filters(src, brightness, contrast_pct, 100);
-                pgm_free(src);
+            printf("Benchmark [q=image table (default), a=alignment movdqa/movdqu, e=Phase 18 extended CSV]: ");
+            if (!read_line_trimmed(line, sizeof(line))) {
+                return 0;
+            }
+            if (line[0] == 'a' || line[0] == 'A') {
+                bench_compare_alignment(512, 512, 200);
+                bench_compare_alignment(2048, 2048, 200);
+            } else if (line[0] == 'e' || line[0] == 'E') {
+                bench_phase18_suite(input_path, "benchmarks/phase18_extended.csv",
+                                    brightness, contrast_pct, 5, 25);
+            } else {
+                PGMImage *src = pgm_load(input_path);
+                if (src) {
+                    bench_all_filters(src, brightness, contrast_pct, 100);
+                    pgm_free(src);
+                }
             }
             continue;
         }
@@ -622,6 +640,45 @@ static int run_interactive(void) {
             int nt = (sel == RUN_SCALAR || sel == RUN_SIMD || sel == RUN_AVX2 || sel == RUN_DISPATCH)
                      ? 1 : mt_get_default_threads();
             quality_run_suite(input_path, nt);
+            continue;
+        }
+        if (choice == 14) {
+            printf("Thread count [1..%d, Enter for detected=%d]: ",
+                   MT_MAX_THREADS, mt_default_threads());
+            if (!read_line_trimmed(line, sizeof(line))) {
+                return 0;
+            }
+            int nt = mt_default_threads();
+            if (line[0] != '\0' && parse_int_strict(line, 1, MT_MAX_THREADS, &nt) != 0) {
+                fprintf(stderr, "Invalid thread count '%s' (expected 1..%d).\n",
+                        line, MT_MAX_THREADS);
+                continue;
+            }
+            mt_set_default_threads(nt);
+            printf("Thread count set to: %d\n", mt_get_default_threads());
+            continue;
+        }
+        if (choice == 15) {
+            printf("SIMD variant [auto | scalar | sse2 | avx2]: ");
+            if (!read_line_trimmed(line, sizeof(line))) {
+                return 0;
+            }
+            SimdTier tier = SIMD_TIER_AUTO;
+            if (strcmp(line, "auto") == 0)        tier = SIMD_TIER_AUTO;
+            else if (strcmp(line, "scalar") == 0) tier = SIMD_TIER_SCALAR;
+            else if (strcmp(line, "sse2") == 0)   tier = SIMD_TIER_SSE2;
+            else if (strcmp(line, "avx2") == 0)   tier = SIMD_TIER_AVX2;
+            else {
+                fprintf(stderr, "Invalid SIMD variant '%s' (expected auto|scalar|sse2|avx2).\n", line);
+                continue;
+            }
+            if (filter_dispatch_init(tier) != 0) {
+                fprintf(stderr, "Variant '%s' is not supported on this CPU.\n", line);
+                continue;
+            }
+            printf("SIMD variant set to: %s (%s)\n",
+                   g_filter_dispatch.active_name,
+                   g_filter_dispatch.is_forced ? "forced" : "auto");
             continue;
         }
 

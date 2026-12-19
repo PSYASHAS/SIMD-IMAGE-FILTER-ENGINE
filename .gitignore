@@ -1,5 +1,6 @@
 # Build artifacts
 build/
+build_tsan/
 bin/
 *.o
 *.obj
@@ -7,6 +8,7 @@ bin/
 *.out
 simd_filter
 test_runner
+test_runner_tsan
 
 # Generated runtime outputs
 output/*.pgm
