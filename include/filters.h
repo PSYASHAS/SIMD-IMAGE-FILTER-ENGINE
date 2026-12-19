@@ -132,6 +132,15 @@ void brightness_contrast_avx2(const uint8_t *src, uint8_t *dst,
                               int w, int h, int y_start, int y_end,
                               int brightness, int contrast_pct);
 
+/* 6. Phase 14 Filter Fusion Kernels (register-fused & L1 row-level SIMD) */
+void gaussian_bc_fused_simd(const uint8_t *src, uint8_t *dst,
+                            int w, int h, int y_start, int y_end,
+                            int brightness, int contrast_pct);
+void gaussian_row_simd(const uint8_t *r0, const uint8_t *r1,
+                       const uint8_t *r2, uint8_t *out, int w);
+void sharpen_row_simd(const uint8_t *r0, const uint8_t *r1,
+                      const uint8_t *r2, uint8_t *out, int w);
+
 #ifdef __cplusplus
 }
 #endif

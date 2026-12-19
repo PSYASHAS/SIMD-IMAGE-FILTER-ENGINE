@@ -172,7 +172,7 @@ static void print_usage(const char *prog) {
     printf("Usage:\n");
     printf("  %s                          Interactive menu mode\n", prog);
     printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [--threads N] [--force scalar|sse2|avx2|auto] [-m hybrid|mimd|dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
-    printf("  %s --pipeline <stages|photo-enhance> -i <in.pgm> [-o <out.pgm>] [--threads N] [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --pipeline <stages|photo-enhance> -i <in.pgm> [-o <out.pgm>] [--fuse | --fuse-compare] [--threads N] [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --apply-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-m hybrid|mimd|dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-csv <out.csv> [--threads N] [--force scalar|sse2|avx2|auto] [-i <tile.pgm>] [-n runs] [-w warmup] [-b delta] [-c pct]\n", prog);
@@ -345,7 +345,7 @@ static int run_copy_roundtrip(const char *input_path, const char *output_path) {
 
 static int run_pipeline_once(const char *input_path, const char *output_path,
                              const FilterPipeline *pipeline, int nthreads,
-                             int iters) {
+                             int iters, int fuse, int compare_fuse) {
     PGMImage *src = pgm_load(input_path);
     if (!src) {
         return 1;
@@ -360,24 +360,66 @@ static int run_pipeline_once(const char *input_path, const char *output_path,
     printf("Input: %s (%d x %d)\n", input_path, src->width, src->height);
     pipeline_print_summary(pipeline);
 
-    double ms = pipeline_run_bench(pipeline, src, dst, nthreads, iters);
-    if (ms < 0.0) {
-        fprintf(stderr, "Pipeline execution failed\n");
-        pgm_free(dst);
-        pgm_free(src);
-        return 1;
+    if (compare_fuse) {
+        PGMImage *dst_fused = pgm_create(src->width, src->height, src->maxval);
+        if (!dst_fused) {
+            fprintf(stderr, "Failed to allocate fused comparison buffer\n");
+            pgm_free(dst);
+            pgm_free(src);
+            return 1;
+        }
+        PipelineStats st_unfused = {0}, st_fused = {0};
+        double ms_u = pipeline_run_bench_mode(pipeline, src, dst, nthreads, iters, 0, &st_unfused);
+        double ms_f = pipeline_run_bench_mode(pipeline, src, dst_fused, nthreads, iters, 1, &st_fused);
+        int max_diff = 0;
+        size_t mis = 0;
+        pgm_diff(dst, dst_fused, &max_diff, &mis);
+        double spd = (ms_f > 0.0) ? (ms_u / ms_f) : 0.0;
+        double mem_red = (st_fused.memory_rw_passes > 0)
+                         ? ((double)st_unfused.memory_rw_passes / (double)st_fused.memory_rw_passes)
+                         : 1.0;
+
+        printf("Dispatch: %s | Threads: %d\n", g_filter_dispatch.active_name, nthreads);
+        printf("  Unfused : %.4f ms | Memory R/W passes: %d (%d sweeps) [%s]\n",
+               ms_u, st_unfused.memory_rw_passes, st_unfused.fused_passes, st_unfused.plan_desc);
+        printf("  Fused   : %.4f ms | Memory R/W passes: %d (%d sweeps) [%s]\n",
+               ms_f, st_fused.memory_rw_passes, st_fused.fused_passes, st_fused.plan_desc);
+        printf("  Compare : Speedup=%.2fx | Pass reduction=%.2fx | MaxDiff=%d (mismatches=%zu)\n",
+               spd, mem_red, max_diff, mis);
+
+        if (pgm_save(output_path, dst_fused) != 0) {
+            pgm_free(dst_fused);
+            pgm_free(dst);
+            pgm_free(src);
+            return 1;
+        }
+        pgm_free(dst_fused);
+    } else {
+        PipelineStats st = {0};
+        double ms = pipeline_run_bench_mode(pipeline, src, dst, nthreads, iters, fuse, &st);
+        if (ms < 0.0) {
+            fprintf(stderr, "Pipeline execution failed\n");
+            pgm_free(dst);
+            pgm_free(src);
+            return 1;
+        }
+
+        double mp = ((double)src->width * (double)src->height) / 1e6;
+        double mp_s = (ms > 0.0) ? (mp / (ms / 1000.0)) : 0.0;
+        printf("Dispatch: %s | Threads: %d | Mode: %s [%s]\n",
+               g_filter_dispatch.active_name, nthreads,
+               fuse ? "FUSED (--fuse)" : "UNFUSED (sequential)",
+               st.plan_desc);
+        printf("Pipeline time: %.4f ms (%.2f MP/s) | Memory R/W passes: %d (%d sweeps)\n",
+               ms, mp_s, st.memory_rw_passes, st.fused_passes);
+
+        if (pgm_save(output_path, dst) != 0) {
+            pgm_free(dst);
+            pgm_free(src);
+            return 1;
+        }
     }
 
-    double mp = ((double)src->width * (double)src->height) / 1e6;
-    double mp_s = (ms > 0.0) ? (mp / (ms / 1000.0)) : 0.0;
-    printf("Dispatch: %s | Threads: %d\n", g_filter_dispatch.active_name, nthreads);
-    printf("Pipeline time: %.4f ms (%.2f MP/s)\n", ms, mp_s);
-
-    if (pgm_save(output_path, dst) != 0) {
-        pgm_free(dst);
-        pgm_free(src);
-        return 1;
-    }
     printf("Processing completed.\n");
     printf("Output: %s\n", output_path);
 
@@ -460,9 +502,15 @@ static int run_interactive(void) {
                 fprintf(stderr, "Invalid pipeline '%s'. Valid stages: invert, sobel, gauss, sharpen, bc, brightness, contrast, photo-enhance.\n", spec);
                 continue;
             }
+            printf("Fusion mode [u=unfused, f=fused, c=compare (default: c)]: ");
+            if (!read_line_trimmed(line, sizeof(line))) {
+                return 0;
+            }
+            int fuse = (line[0] == 'f' || line[0] == 'F');
+            int compare_fuse = (line[0] == '\0' || line[0] == 'c' || line[0] == 'C');
             int nt = (sel == RUN_SCALAR || sel == RUN_SIMD || sel == RUN_AVX2 || sel == RUN_DISPATCH)
                      ? 1 : mt_get_default_threads();
-            run_pipeline_once(input_path, "output/pipeline.pgm", &pipe, nt, 50);
+            run_pipeline_once(input_path, "output/pipeline.pgm", &pipe, nt, 50, fuse, compare_fuse);
             continue;
         }
 
@@ -505,6 +553,8 @@ int main(int argc, char **argv) {
     int apply_all = 0;
     int bench_all = 0;
     int bench_align = 0;
+    int fuse = 0;
+    int compare_fuse = 0;
     int iters = 25;
     int warmup = 5;
     int brightness = 20;
@@ -522,6 +572,10 @@ int main(int argc, char **argv) {
             bench_all = 1;
         } else if (strcmp(argv[i], "--bench-align") == 0) {
             bench_align = 1;
+        } else if (strcmp(argv[i], "--fuse") == 0) {
+            fuse = 1;
+        } else if (strcmp(argv[i], "--fuse-compare") == 0) {
+            compare_fuse = 1;
         } else if ((strcmp(argv[i], "--pipeline") == 0 || strcmp(argv[i], "--preset") == 0) && i + 1 < argc) {
             pipeline_spec = argv[++i];
         } else if (strcmp(argv[i], "--bench-csv") == 0 && i + 1 < argc) {
@@ -634,7 +688,7 @@ int main(int argc, char **argv) {
             output_path = "output/pipeline.pgm";
         }
         print_dispatch_banner();
-        return run_pipeline_once(input_path, output_path, &pipe, nt, iters);
+        return run_pipeline_once(input_path, output_path, &pipe, nt, iters, fuse, compare_fuse);
     }
 
     if (bench_csv_path) {

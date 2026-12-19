@@ -23,6 +23,15 @@ typedef struct {
     const char *preset_name;
 } FilterPipeline;
 
+typedef struct {
+    int stages_original;
+    int fused_passes;      /* full-image sweeps executed */
+    int memory_rw_passes;  /* 2 * fused_passes (full-image reads + writes) */
+    int fused_enabled;
+    double elapsed_ms;
+    char plan_desc[256];
+} PipelineStats;
+
 /* Populate standard "photo enhancement" preset:
  *   noise_reduction (Gaussian) -> brightness -> contrast -> sharpen
  */
@@ -35,19 +44,26 @@ void pipeline_init_photo_enhance(FilterPipeline *p, int brightness, int contrast
 int pipeline_parse(const char *spec, int brightness, int contrast_pct,
                    FilterPipeline *out);
 
-/* Execute ordered stages sequentially via Phase 12 threaded dispatcher
- * (`run_filter_mt_ex`), using two pre-allocated ping-pong buffers with zero
- * per-stage allocation (`tmp` must have size w*h; when p->count == 1, tmp may be NULL).
- * Returns 0 on success, -1 on invalid arguments. */
+/* Execute ordered stages sequentially (unfused ping-pong) via Phase 12 dispatcher. */
 int pipeline_execute_buffers(const FilterPipeline *p,
                              const uint8_t *src, uint8_t *dst, uint8_t *tmp,
                              int w, int h, int nthreads);
 
-/* Execute pipeline and return averaged elapsed milliseconds across `iterations`
- * (allocates ping-pong scratch once outside timing loop). */
+/* Execute ordered stages with optional Phase 14 fusion (`fuse != 0`) and report stats. */
+int pipeline_execute_mode(const FilterPipeline *p,
+                          const uint8_t *src, uint8_t *dst, uint8_t *tmp,
+                          int w, int h, int nthreads, int fuse,
+                          PipelineStats *stats);
+
+/* Execute pipeline and return averaged elapsed milliseconds across `iterations`. */
 double pipeline_run_bench(const FilterPipeline *p,
                           const PGMImage *src, PGMImage *dst,
                           int nthreads, int iterations);
+
+double pipeline_run_bench_mode(const FilterPipeline *p,
+                               const PGMImage *src, PGMImage *dst,
+                               int nthreads, int iterations, int fuse,
+                               PipelineStats *stats);
 
 void pipeline_print_summary(const FilterPipeline *p);
 

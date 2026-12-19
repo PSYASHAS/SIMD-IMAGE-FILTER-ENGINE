@@ -1079,7 +1079,104 @@ int main(int argc, char **argv) {
             failures++;
         }
 
-        printf("Note: All 5 filters verified across Scalar 1T, SIMD 1T, MIMD MT, Hybrid MT & Pipelines.\n");
+        /* Phase 14 Checkpoint: Filter Fusion (LUT, register-fused ASM, rolling L1 window) */
+        printf("[TEST] phase14_fusion (LUT, gauss+bc reg-fused ASM, rolling gauss+sharpen)... ");
+        int fuse_fail = 0;
+        const char *fuse_specs[8] = {
+            "brightness,contrast",
+            "invert,brightness,contrast",
+            "gauss,bc",
+            "sobel,bc",
+            "sharpen,invert",
+            "gauss,sharpen",
+            "gauss,bc,sharpen",
+            "photo-enhance"
+        };
+        const char *fuse_imgs[5] = {
+            "tests/images/odd_17x13.pgm",
+            "tests/images/odd_31x19.pgm",
+            "tests/images/tiny_1x1.pgm",
+            "tests/images/tiny_3x3.pgm",
+            "tests/images/photo_real_512x512.pgm"
+        };
+
+        mt_set_small_threshold(0);
+        for (size_t im = 0; im < 5; im++) {
+            PGMImage *src = pgm_load(fuse_imgs[im]);
+            if (!src) {
+                fuse_fail++;
+                continue;
+            }
+            int w = src->width, h = src->height;
+            size_t total = (size_t)w * (size_t)h;
+            PGMImage *unfused = pgm_create(w, h, 255);
+            PGMImage *fused = pgm_create(w, h, 255);
+            PGMImage *tmp = pgm_create(w, h, 255);
+            if (!unfused || !fused || !tmp) {
+                pgm_free(src);
+                pgm_free(unfused);
+                pgm_free(fused);
+                pgm_free(tmp);
+                fuse_fail++;
+                continue;
+            }
+
+            for (size_t sp = 0; sp < 8; sp++) {
+                FilterPipeline pipe;
+                if (pipeline_parse(fuse_specs[sp], 20, 125, &pipe) != 0) {
+                    fuse_fail++;
+                    continue;
+                }
+                PipelineStats st_u = {0}, st_f = {0};
+                filter_dispatch_init(SIMD_TIER_AUTO);
+                memset(unfused->data, 0xAA, total);
+                pipeline_execute_mode(&pipe, src->data, unfused->data, tmp->data,
+                                      w, h, 4, 0, &st_u);
+
+                const SimdTier f_tiers[4] = {SIMD_TIER_SCALAR, SIMD_TIER_SSE2, SIMD_TIER_SCALAR, SIMD_TIER_AUTO};
+                const int f_nth[4]        = {1, 1, 3, 5};
+                for (int mode = 0; mode < 4; mode++) {
+                    filter_dispatch_init(f_tiers[mode]);
+                    memset(fused->data, 0x55, total);
+                    pipeline_execute_mode(&pipe, src->data, fused->data, tmp->data,
+                                          w, h, f_nth[mode], 1, &st_f);
+                    if (verify_exact("fused_vs_unfused", fused, unfused) != 0) {
+                        fuse_fail++;
+                    }
+                    if (st_f.memory_rw_passes >= st_u.memory_rw_passes || st_f.fused_passes != 1) {
+                        fuse_fail++;
+                    }
+                }
+            }
+
+            /* Direct test of gaussian_bc_fused_simd fallback (contrast > 255) vs ref */
+            if (w == 17 && h == 13) {
+                ref_gauss(src->data, tmp->data, w, h, 0, h);
+                ref_bc(tmp->data, unfused->data, w, h, 0, h, -15, 300);
+                memset(fused->data, 0xAA, total);
+                gaussian_bc_fused_simd(src->data, fused->data, w, h, 0, h, -15, 300);
+                if (verify_exact("gauss_bc_fused_300pct", fused, unfused) != 0) {
+                    fuse_fail++;
+                }
+            }
+
+            pgm_free(src);
+            pgm_free(unfused);
+            pgm_free(fused);
+            pgm_free(tmp);
+        }
+
+        mt_set_small_threshold(MT_DEFAULT_THRESHOLD);
+        filter_dispatch_init(SIMD_TIER_AUTO);
+        mt_pool_shutdown();
+        if (fuse_fail == 0) {
+            printf("PASS\n");
+        } else {
+            printf("FAIL (%d check(s))\n", fuse_fail);
+            failures++;
+        }
+
+        printf("Note: All 5 filters, dispatch tiers, MT modes, pipelines & fused kernels verified.\n");
     }
 
     printf("=== Summary: %zu/%zu image suites %s ===\n",

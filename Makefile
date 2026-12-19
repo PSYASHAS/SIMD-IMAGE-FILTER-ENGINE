@@ -89,7 +89,8 @@ test: $(TARGET) $(TEST_BIN)
 	./$(TARGET) --apply-all -i tests/images/odd_17x13.pgm --force sse2 -n 1
 	./$(TARGET) --bench-all -i tests/images/odd_17x13.pgm --force sse2 -n 2
 	./$(TARGET) --pipeline gauss,bc,sharpen -i tests/images/odd_17x13.pgm -o output/_test_pipe.pgm -b 20 -c 120 -n 2
-	./$(TARGET) --pipeline photo-enhance -i tests/images/odd_17x13.pgm -o output/_test_pipe.pgm -b 15 -c 120 -n 2
+	./$(TARGET) --pipeline photo-enhance -i tests/images/odd_17x13.pgm -o output/_test_pipe.pgm --fuse -b 15 -c 120 -n 2
+	./$(TARGET) --pipeline photo-enhance -i tests/images/odd_17x13.pgm -o output/_test_pipe.pgm --fuse-compare -b 15 -c 120 -n 2
 	rm -f output/_test_copy.pgm output/_test_pipe.pgm output/inverted.pgm output/sobel.pgm output/blurred.pgm output/sharpened.pgm output/adjusted.pgm
 
 bench: $(TARGET)

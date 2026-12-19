@@ -34,6 +34,11 @@ void run_filter_mt_ex(FilterType filter, const uint8_t *src, uint8_t *dst,
                       int w, int h, int brightness, int contrast_pct,
                       int nthreads);
 
+/* Generic band-parallel callback using persistent pool (used by Phase 14 fused passes). */
+typedef void (*MtBandCallback)(int y_start, int y_end, void *ctx);
+void mt_parallel_for_rows(int w, int h, int nthreads,
+                          MtBandCallback fn, void *ctx);
+
 #ifdef __cplusplus
 }
 #endif

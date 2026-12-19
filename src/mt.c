@@ -97,6 +97,8 @@ typedef struct {
     int          active_threads;
     FilterFunc   fn_std;
     BCFilterFunc fn_bc;
+    MtBandCallback custom_fn;
+    void          *custom_ctx;
 
     WorkerSlot   slots[MT_MAX_THREADS];
 } MtThreadPool;
@@ -200,11 +202,17 @@ static void worker_loop(int worker_id) {
         int y_end           = g_pool.slots[worker_id].y_end;
         FilterFunc fn_std   = g_pool.fn_std;
         BCFilterFunc fn_bc  = g_pool.fn_bc;
+        MtBandCallback cfn  = g_pool.custom_fn;
+        void *cctx          = g_pool.custom_ctx;
         seen_gen            = g_pool.generation;
         mt_mutex_unlock(&g_pool.mutex);
 
-        invoke_slot_fn(filter, fn_std, fn_bc, src, dst, w, h,
-                       y_start, y_end, brightness, contrast_pct);
+        if (cfn) {
+            cfn(y_start, y_end, cctx);
+        } else {
+            invoke_slot_fn(filter, fn_std, fn_bc, src, dst, w, h,
+                           y_start, y_end, brightness, contrast_pct);
+        }
 
         mt_mutex_lock(&g_pool.mutex);
         g_pool.pending--;
@@ -363,6 +371,8 @@ void run_filter_mt_ex(FilterType filter, const uint8_t *src, uint8_t *dst,
     g_pool.active_threads = active;
     g_pool.fn_std         = fn_std;
     g_pool.fn_bc          = fn_bc;
+    g_pool.custom_fn      = NULL;
+    g_pool.custom_ctx     = NULL;
     g_pool.pending        = active - 1;
     g_pool.generation++;
 
@@ -385,4 +395,47 @@ void run_filter_mt_ex(FilterType filter, const uint8_t *src, uint8_t *dst,
 void run_filter_mt(FilterType filter, const uint8_t *src, uint8_t *dst,
                    int w, int h, int nthreads) {
     run_filter_mt_ex(filter, src, dst, w, h, 0, 100, nthreads);
+}
+
+void mt_parallel_for_rows(int w, int h, int nthreads,
+                          MtBandCallback fn, void *ctx) {
+    if (!fn || w <= 0 || h <= 0) {
+        return;
+    }
+    int req = (nthreads > 0) ? nthreads : mt_get_default_threads();
+    if (req > MT_MAX_THREADS) {
+        req = MT_MAX_THREADS;
+    }
+
+    size_t pixels = (size_t)w * (size_t)h;
+    int active = (pixels < g_small_threshold) ? 1 : req;
+    if (active > h) {
+        active = h;
+    }
+
+    if (active <= 1 || mt_pool_init(active) != 0) {
+        fn(0, h, ctx);
+        return;
+    }
+
+    mt_mutex_lock(&g_pool.mutex);
+    compute_row_bands(h, active, g_pool.slots);
+    g_pool.active_threads = active;
+    g_pool.custom_fn      = fn;
+    g_pool.custom_ctx     = ctx;
+    g_pool.pending        = active - 1;
+    g_pool.generation++;
+
+    int y0 = g_pool.slots[0].y_start;
+    int y1 = g_pool.slots[0].y_end;
+    mt_cond_broadcast(&g_pool.work_cond);
+    mt_mutex_unlock(&g_pool.mutex);
+
+    fn(y0, y1, ctx);
+
+    mt_mutex_lock(&g_pool.mutex);
+    while (g_pool.pending > 0) {
+        mt_cond_wait(&g_pool.done_cond, &g_pool.mutex);
+    }
+    mt_mutex_unlock(&g_pool.mutex);
 }
