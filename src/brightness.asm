@@ -3,10 +3,10 @@
 ;
 ; C Signature (System V AMD64 ABI):
 ;   void brightness_contrast_scalar(const uint8_t *src, uint8_t *dst,
-;                                   int w, int h,
+;                                   int w, int h, int y_start, int y_end,
 ;                                   int brightness, int contrast_pct);
 ;   void brightness_contrast_simd  (const uint8_t *src, uint8_t *dst,
-;                                   int w, int h,
+;                                   int w, int h, int y_start, int y_end,
 ;                                   int brightness, int contrast_pct);
 ;
 ; Formula:
@@ -25,29 +25,17 @@ global brightness_contrast_simd
 ; void brightness_contrast_scalar(...)
 ; ----------------------------------------------------------------------------
 brightness_contrast_scalar:
-    LOAD_6ARGS
+    LOAD_8ARGS
     push    rbx
     push    r12
     push    r13
     push    r14
     push    r15
 
-    movsxd  rdx, edx
-    movsxd  rcx, ecx
-    test    rdi, rdi
-    jz      .done
-    test    rsi, rsi
-    jz      .done
-    test    rdx, rdx
-    jle     .done
-    test    rcx, rcx
-    jle     .done
-
+    mov     r14d, r10d              ; brightness
+    mov     r13d, r11d              ; contrast_pct
+    CLAMP_POINTWISE_BAND .done
     mov     r12, rcx
-    imul    r12, rdx
-
-    mov     r13d, r9d
-    mov     r14d, r8d
     add     r14d, 128
     mov     r15d, 100
     xor     rbx, rbx
@@ -78,7 +66,7 @@ brightness_contrast_scalar:
     pop     r13
     pop     r12
     pop     rbx
-    RESTORE_6ARGS
+    RESTORE_8ARGS
     ret
 
 ; ----------------------------------------------------------------------------
@@ -90,7 +78,7 @@ brightness_contrast_scalar:
 ; Uses ONLY volatile xmm0..xmm5.
 ; ----------------------------------------------------------------------------
 brightness_contrast_simd:
-    LOAD_6ARGS
+    LOAD_8ARGS
     push    rbx
     push    r12
     push    r13
@@ -102,21 +90,10 @@ brightness_contrast_simd:
     sub     rsp, 80
     mov     [rsp + 64], rax
 
-    movsxd  rdx, edx
-    movsxd  rcx, ecx
-    test    rdi, rdi
-    jz      .simd_done
-    test    rsi, rsi
-    jz      .simd_done
-    test    rdx, rdx
-    jle     .simd_done
-    test    rcx, rcx
-    jle     .simd_done
-
+    mov     r14d, r10d              ; brightness
+    mov     r13d, r11d              ; contrast_pct
+    CLAMP_POINTWISE_BAND .simd_done
     mov     r12, rcx
-    imul    r12, rdx
-    mov     r13d, r9d               ; contrast_pct
-    mov     r14d, r8d               ; brightness
     mov     r15d, 100
 
     cmp     r13d, 0
@@ -438,7 +415,7 @@ brightness_contrast_simd:
     pop     r13
     pop     r12
     pop     rbx
-    RESTORE_6ARGS
+    RESTORE_8ARGS
     ret
 
 GNU_STACK_NOTE

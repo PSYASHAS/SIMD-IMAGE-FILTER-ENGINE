@@ -149,19 +149,20 @@ static void run_ref_filter(FilterType filter, const PGMImage *src, PGMImage *dst
                            int brightness, int contrast_pct) {
     switch (filter) {
         case FILTER_INVERT:
-            ref_invert(src->data, dst->data, src->width, src->height);
+            ref_invert(src->data, dst->data, src->width, src->height, 0, src->height);
             break;
         case FILTER_SOBEL:
-            ref_sobel(src->data, dst->data, src->width, src->height);
+            ref_sobel(src->data, dst->data, src->width, src->height, 0, src->height);
             break;
         case FILTER_GAUSSIAN:
-            ref_gauss(src->data, dst->data, src->width, src->height);
+            ref_gauss(src->data, dst->data, src->width, src->height, 0, src->height);
             break;
         case FILTER_SHARPEN:
-            ref_sharpen(src->data, dst->data, src->width, src->height);
+            ref_sharpen(src->data, dst->data, src->width, src->height, 0, src->height);
             break;
         case FILTER_BRIGHTNESS_CONTRAST:
-            ref_bc(src->data, dst->data, src->width, src->height, brightness, contrast_pct);
+            ref_bc(src->data, dst->data, src->width, src->height, 0, src->height,
+                   brightness, contrast_pct);
             break;
     }
 }

@@ -13,25 +13,43 @@ static inline int iabs(int v) {
     return (v < 0) ? -v : v;
 }
 
-void autovec_invert(const uint8_t *restrict src, uint8_t *restrict dst, int w, int h) {
-    if (!src || !dst || w <= 0 || h <= 0) return;
-    size_t total = (size_t)w * (size_t)h;
-    for (size_t i = 0; i < total; i++) {
-        dst[i] = (uint8_t)(255 - src[i]);
+static inline int clamp_band(int w, int h, int *y_start, int *y_end) {
+    if (w <= 0 || h <= 0) return 0;
+    int ys = (*y_start < 0) ? 0 : *y_start;
+    int ye = (*y_end > h) ? h : *y_end;
+    if (ys >= ye) return 0;
+    *y_start = ys;
+    *y_end = ye;
+    return 1;
+}
+
+void autovec_invert(const uint8_t *restrict src, uint8_t *restrict dst,
+                    int w, int h, int y_start, int y_end) {
+    if (!src || !dst || !clamp_band(w, h, &y_start, &y_end)) return;
+    size_t stride = (size_t)w;
+    const uint8_t *restrict s = src + (size_t)y_start * stride;
+    uint8_t *restrict d = dst + (size_t)y_start * stride;
+    size_t count = (size_t)(y_end - y_start) * stride;
+    for (size_t i = 0; i < count; i++) {
+        d[i] = (uint8_t)(255 - s[i]);
     }
 }
 
-void autovec_sobel(const uint8_t *restrict src, uint8_t *restrict dst, int w, int h) {
-    if (!src || !dst || w <= 0 || h <= 0) return;
+void autovec_sobel(const uint8_t *restrict src, uint8_t *restrict dst,
+                   int w, int h, int y_start, int y_end) {
+    if (!src || !dst || !clamp_band(w, h, &y_start, &y_end)) return;
     size_t stride = (size_t)w;
     if (w < 3 || h < 3) {
-        memset(dst, 0, stride * (size_t)h);
+        memset(dst + (size_t)y_start * stride, 0,
+               (size_t)(y_end - y_start) * stride);
         return;
     }
-    memset(dst, 0, stride);
-    memset(dst + (size_t)(h - 1) * stride, 0, stride);
+    if (y_start == 0) memset(dst, 0, stride);
+    if (y_end == h) memset(dst + (size_t)(h - 1) * stride, 0, stride);
 
-    for (int y = 1; y < h - 1; y++) {
+    int y_in_start = (y_start > 1) ? y_start : 1;
+    int y_in_end = (y_end < h - 1) ? y_end : (h - 1);
+    for (int y = y_in_start; y < y_in_end; y++) {
         const uint8_t *r0 = src + (size_t)(y - 1) * stride;
         const uint8_t *r1 = src + (size_t)y * stride;
         const uint8_t *r2 = src + (size_t)(y + 1) * stride;
@@ -49,17 +67,24 @@ void autovec_sobel(const uint8_t *restrict src, uint8_t *restrict dst, int w, in
     }
 }
 
-void autovec_gauss(const uint8_t *restrict src, uint8_t *restrict dst, int w, int h) {
-    if (!src || !dst || w <= 0 || h <= 0) return;
+void autovec_gauss(const uint8_t *restrict src, uint8_t *restrict dst,
+                   int w, int h, int y_start, int y_end) {
+    if (!src || !dst || !clamp_band(w, h, &y_start, &y_end)) return;
     size_t stride = (size_t)w;
     if (w < 3 || h < 3) {
-        memcpy(dst, src, stride * (size_t)h);
+        size_t off = (size_t)y_start * stride;
+        memcpy(dst + off, src + off, (size_t)(y_end - y_start) * stride);
         return;
     }
-    memcpy(dst, src, stride);
-    memcpy(dst + (size_t)(h - 1) * stride, src + (size_t)(h - 1) * stride, stride);
+    if (y_start == 0) memcpy(dst, src, stride);
+    if (y_end == h) {
+        size_t bot = (size_t)(h - 1) * stride;
+        memcpy(dst + bot, src + bot, stride);
+    }
 
-    for (int y = 1; y < h - 1; y++) {
+    int y_in_start = (y_start > 1) ? y_start : 1;
+    int y_in_end = (y_end < h - 1) ? y_end : (h - 1);
+    for (int y = y_in_start; y < y_in_end; y++) {
         const uint8_t *r0 = src + (size_t)(y - 1) * stride;
         const uint8_t *r1 = src + (size_t)y * stride;
         const uint8_t *r2 = src + (size_t)(y + 1) * stride;
@@ -75,17 +100,24 @@ void autovec_gauss(const uint8_t *restrict src, uint8_t *restrict dst, int w, in
     }
 }
 
-void autovec_sharpen(const uint8_t *restrict src, uint8_t *restrict dst, int w, int h) {
-    if (!src || !dst || w <= 0 || h <= 0) return;
+void autovec_sharpen(const uint8_t *restrict src, uint8_t *restrict dst,
+                     int w, int h, int y_start, int y_end) {
+    if (!src || !dst || !clamp_band(w, h, &y_start, &y_end)) return;
     size_t stride = (size_t)w;
     if (w < 3 || h < 3) {
-        memcpy(dst, src, stride * (size_t)h);
+        size_t off = (size_t)y_start * stride;
+        memcpy(dst + off, src + off, (size_t)(y_end - y_start) * stride);
         return;
     }
-    memcpy(dst, src, stride);
-    memcpy(dst + (size_t)(h - 1) * stride, src + (size_t)(h - 1) * stride, stride);
+    if (y_start == 0) memcpy(dst, src, stride);
+    if (y_end == h) {
+        size_t bot = (size_t)(h - 1) * stride;
+        memcpy(dst + bot, src + bot, stride);
+    }
 
-    for (int y = 1; y < h - 1; y++) {
+    int y_in_start = (y_start > 1) ? y_start : 1;
+    int y_in_end = (y_end < h - 1) ? y_end : (h - 1);
+    for (int y = y_in_start; y < y_in_end; y++) {
         const uint8_t *r0 = src + (size_t)(y - 1) * stride;
         const uint8_t *r1 = src + (size_t)y * stride;
         const uint8_t *r2 = src + (size_t)(y + 1) * stride;
@@ -99,13 +131,17 @@ void autovec_sharpen(const uint8_t *restrict src, uint8_t *restrict dst, int w, 
     }
 }
 
-void autovec_bc(const uint8_t *restrict src, uint8_t *restrict dst, int w, int h,
+void autovec_bc(const uint8_t *restrict src, uint8_t *restrict dst,
+                int w, int h, int y_start, int y_end,
                 int brightness, int contrast_pct) {
-    if (!src || !dst || w <= 0 || h <= 0) return;
-    size_t total = (size_t)w * (size_t)h;
-    for (size_t i = 0; i < total; i++) {
-        int centered = (int)src[i] - 128;
+    if (!src || !dst || !clamp_band(w, h, &y_start, &y_end)) return;
+    size_t stride = (size_t)w;
+    const uint8_t *restrict s = src + (size_t)y_start * stride;
+    uint8_t *restrict d = dst + (size_t)y_start * stride;
+    size_t count = (size_t)(y_end - y_start) * stride;
+    for (size_t i = 0; i < count; i++) {
+        int centered = (int)s[i] - 128;
         int val = (centered * contrast_pct) / 100 + 128 + brightness;
-        dst[i] = clamp_u8(val);
+        d[i] = clamp_u8(val);
     }
 }

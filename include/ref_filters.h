@@ -28,11 +28,16 @@ extern "C" {
  *                   dst = clamp_u8(val)
  * ========================================================================== */
 
-void ref_invert(const uint8_t *src, uint8_t *dst, int w, int h);
-void ref_sobel(const uint8_t *src, uint8_t *dst, int w, int h);
-void ref_gauss(const uint8_t *src, uint8_t *dst, int w, int h);
-void ref_sharpen(const uint8_t *src, uint8_t *dst, int w, int h);
-void ref_bc(const uint8_t *src, uint8_t *dst, int w, int h,
+void ref_invert(const uint8_t *src, uint8_t *dst,
+                int w, int h, int y_start, int y_end);
+void ref_sobel(const uint8_t *src, uint8_t *dst,
+               int w, int h, int y_start, int y_end);
+void ref_gauss(const uint8_t *src, uint8_t *dst,
+               int w, int h, int y_start, int y_end);
+void ref_sharpen(const uint8_t *src, uint8_t *dst,
+                 int w, int h, int y_start, int y_end);
+void ref_bc(const uint8_t *src, uint8_t *dst,
+            int w, int h, int y_start, int y_end,
             int brightness, int contrast_pct);
 
 #ifdef __cplusplus

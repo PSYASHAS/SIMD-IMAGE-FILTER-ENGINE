@@ -58,39 +58,39 @@ static void dispatch_impl(FilterType filter, ImplKind impl,
     }
     switch (filter) {
         case FILTER_INVERT:
-            if (impl == IMPL_SCALAR_C)       ref_invert(src, dst, width, height);
-            else if (impl == IMPL_SCALAR_ASM) invert_scalar(src, dst, width, height);
-            else if (impl == IMPL_SIMD_ASM)   invert_simd(src, dst, width, height);
-            else if (impl == IMPL_AVX2_ASM)   invert_avx2(src, dst, width, height);
-            else                              autovec_invert(src, dst, width, height);
+            if (impl == IMPL_SCALAR_C)       ref_invert(src, dst, width, height, 0, height);
+            else if (impl == IMPL_SCALAR_ASM) invert_scalar(src, dst, width, height, 0, height);
+            else if (impl == IMPL_SIMD_ASM)   invert_simd(src, dst, width, height, 0, height);
+            else if (impl == IMPL_AVX2_ASM)   invert_avx2(src, dst, width, height, 0, height);
+            else                              autovec_invert(src, dst, width, height, 0, height);
             break;
         case FILTER_SOBEL:
-            if (impl == IMPL_SCALAR_C)       ref_sobel(src, dst, width, height);
-            else if (impl == IMPL_SCALAR_ASM) sobel_scalar(src, dst, width, height);
-            else if (impl == IMPL_SIMD_ASM)   sobel_simd(src, dst, width, height);
-            else if (impl == IMPL_AVX2_ASM)   sobel_avx2(src, dst, width, height);
-            else                              autovec_sobel(src, dst, width, height);
+            if (impl == IMPL_SCALAR_C)       ref_sobel(src, dst, width, height, 0, height);
+            else if (impl == IMPL_SCALAR_ASM) sobel_scalar(src, dst, width, height, 0, height);
+            else if (impl == IMPL_SIMD_ASM)   sobel_simd(src, dst, width, height, 0, height);
+            else if (impl == IMPL_AVX2_ASM)   sobel_avx2(src, dst, width, height, 0, height);
+            else                              autovec_sobel(src, dst, width, height, 0, height);
             break;
         case FILTER_GAUSSIAN:
-            if (impl == IMPL_SCALAR_C)       ref_gauss(src, dst, width, height);
-            else if (impl == IMPL_SCALAR_ASM) gaussian_scalar(src, dst, width, height);
-            else if (impl == IMPL_SIMD_ASM)   gaussian_simd(src, dst, width, height);
-            else if (impl == IMPL_AVX2_ASM)   gaussian_avx2(src, dst, width, height);
-            else                              autovec_gauss(src, dst, width, height);
+            if (impl == IMPL_SCALAR_C)       ref_gauss(src, dst, width, height, 0, height);
+            else if (impl == IMPL_SCALAR_ASM) gaussian_scalar(src, dst, width, height, 0, height);
+            else if (impl == IMPL_SIMD_ASM)   gaussian_simd(src, dst, width, height, 0, height);
+            else if (impl == IMPL_AVX2_ASM)   gaussian_avx2(src, dst, width, height, 0, height);
+            else                              autovec_gauss(src, dst, width, height, 0, height);
             break;
         case FILTER_SHARPEN:
-            if (impl == IMPL_SCALAR_C)       ref_sharpen(src, dst, width, height);
-            else if (impl == IMPL_SCALAR_ASM) sharpen_scalar(src, dst, width, height);
-            else if (impl == IMPL_SIMD_ASM)   sharpen_simd(src, dst, width, height);
-            else if (impl == IMPL_AVX2_ASM)   sharpen_avx2(src, dst, width, height);
-            else                              autovec_sharpen(src, dst, width, height);
+            if (impl == IMPL_SCALAR_C)       ref_sharpen(src, dst, width, height, 0, height);
+            else if (impl == IMPL_SCALAR_ASM) sharpen_scalar(src, dst, width, height, 0, height);
+            else if (impl == IMPL_SIMD_ASM)   sharpen_simd(src, dst, width, height, 0, height);
+            else if (impl == IMPL_AVX2_ASM)   sharpen_avx2(src, dst, width, height, 0, height);
+            else                              autovec_sharpen(src, dst, width, height, 0, height);
             break;
         case FILTER_BRIGHTNESS_CONTRAST:
-            if (impl == IMPL_SCALAR_C)       ref_bc(src, dst, width, height, brightness, contrast_pct);
-            else if (impl == IMPL_SCALAR_ASM) brightness_contrast_scalar(src, dst, width, height, brightness, contrast_pct);
-            else if (impl == IMPL_SIMD_ASM)   brightness_contrast_simd(src, dst, width, height, brightness, contrast_pct);
-            else if (impl == IMPL_AVX2_ASM)   brightness_contrast_avx2(src, dst, width, height, brightness, contrast_pct);
-            else                              autovec_bc(src, dst, width, height, brightness, contrast_pct);
+            if (impl == IMPL_SCALAR_C)       ref_bc(src, dst, width, height, 0, height, brightness, contrast_pct);
+            else if (impl == IMPL_SCALAR_ASM) brightness_contrast_scalar(src, dst, width, height, 0, height, brightness, contrast_pct);
+            else if (impl == IMPL_SIMD_ASM)   brightness_contrast_simd(src, dst, width, height, 0, height, brightness, contrast_pct);
+            else if (impl == IMPL_AVX2_ASM)   brightness_contrast_avx2(src, dst, width, height, 0, height, brightness, contrast_pct);
+            else                              autovec_bc(src, dst, width, height, 0, height, brightness, contrast_pct);
             break;
     }
 }
@@ -278,23 +278,23 @@ void bench_compare_alignment(int width, int height, int iterations) {
         src_pad->data[i] = (uint8_t)(i & 0xFF);
     }
 
-    invert_simd(src_pad->data, dst_pad->data, width, height);
-    invert_simd_unaligned(src_pad->data, dst_pad->data, width, height);
-    invert_simd_unaligned(src_pad->data + 1, dst_pad->data + 1, width, height);
+    invert_simd(src_pad->data, dst_pad->data, width, height, 0, height);
+    invert_simd_unaligned(src_pad->data, dst_pad->data, width, height, 0, height);
+    invert_simd_unaligned(src_pad->data + 1, dst_pad->data + 1, width, height, 0, height);
 
     uint64_t t0 = bench_now_ns();
     for (int i = 0; i < iterations; i++) {
-        invert_simd(src_pad->data, dst_pad->data, width, height);
+        invert_simd(src_pad->data, dst_pad->data, width, height, 0, height);
     }
     uint64_t t1 = bench_now_ns();
 
     for (int i = 0; i < iterations; i++) {
-        invert_simd_unaligned(src_pad->data, dst_pad->data, width, height);
+        invert_simd_unaligned(src_pad->data, dst_pad->data, width, height, 0, height);
     }
     uint64_t t2 = bench_now_ns();
 
     for (int i = 0; i < iterations; i++) {
-        invert_simd_unaligned(src_pad->data + 1, dst_pad->data + 1, width, height);
+        invert_simd_unaligned(src_pad->data + 1, dst_pad->data + 1, width, height, 0, height);
     }
     uint64_t t3 = bench_now_ns();
 

@@ -2,8 +2,10 @@
 ; sobel.asm - Scalar and Optimized SSE2 SIMD 3x3 Sobel edge detection
 ;
 ; C Signature (System V AMD64 ABI):
-;   void sobel_scalar(const uint8_t *src, uint8_t *dst, int w, int h);
-;   void sobel_simd  (const uint8_t *src, uint8_t *dst, int w, int h);
+;   void sobel_scalar(const uint8_t *src, uint8_t *dst,
+;                     int w, int h, int y_start, int y_end);
+;   void sobel_simd  (const uint8_t *src, uint8_t *dst,
+;                     int w, int h, int y_start, int y_end);
 ;
 ; Border Policy: Zero border (perimeter pixels and sub-3x3 images set to 0).
 ; Formula (interior 1 <= x <= w-2, 1 <= y <= h-2):
@@ -23,53 +25,45 @@ global sobel_simd
 ; void sobel_scalar(const uint8_t *src, uint8_t *dst, int w, int h)
 ; ----------------------------------------------------------------------------
 sobel_scalar:
-    push    rbp
-    mov     rbp, rsp
-    LOAD_4ARGS
+    LOAD_6ARGS
     push    rbx
     push    r12
     push    r13
     push    r14
     push    r15
 
-    movsxd  r12, edx
-    movsxd  r13, ecx
-    mov     r14, rdi
-    mov     r15, rsi
+    CLAMP_CONV_BAND .done, .zero_band
 
-    test    r14, r14
-    jz      .done
-    test    r15, r15
-    jz      .done
-    test    r12, r12
-    jle     .done
-    test    r13, r13
-    jle     .done
-
-    cmp     r12, 3
-    jl      .zero_all
-    cmp     r13, 3
-    jl      .zero_all
-
+    test    r8, r8
+    jnz     .check_bottom
     xor     eax, eax
     mov     rdi, r15
     mov     rcx, r12
     cld
     rep     stosb
 
+.check_bottom:
+    cmp     r9, r13
+    jne     .setup_interior
     mov     rax, r13
     dec     rax
     imul    rax, r12
     lea     rdi, [r15 + rax]
     mov     rcx, r12
     xor     eax, eax
+    cld
     rep     stosb
 
+.setup_interior:
     mov     rbx, 1
+    cmp     r8, rbx
+    cmovg   rbx, r8
+    dec     r13
+    cmp     r9, r13
+    cmovl   r13, r9
 
 .row_loop:
-    lea     rax, [r13 - 1]
-    cmp     rbx, rax
+    cmp     rbx, r13
     jge     .done
 
     mov     rax, rbx
@@ -143,11 +137,14 @@ sobel_scalar:
     inc     rbx
     jmp     .row_loop
 
-.zero_all:
-    mov     rcx, r12
-    imul    rcx, r13
+.zero_band:
+    mov     rax, r8
+    imul    rax, r12
+    lea     rdi, [r15 + rax]
+    mov     rcx, r9
+    sub     rcx, r8
+    imul    rcx, r12
     xor     eax, eax
-    mov     rdi, r15
     cld
     rep     stosb
 
@@ -157,65 +154,57 @@ sobel_scalar:
     pop     r13
     pop     r12
     pop     rbx
-    RESTORE_4ARGS
-    pop     rbp
+    RESTORE_6ARGS
     ret
 
 ; ----------------------------------------------------------------------------
-; void sobel_simd(const uint8_t *src, uint8_t *dst, int w, int h)
+; void sobel_simd(const uint8_t *src, uint8_t *dst,
+;                 int w, int h, int y_start, int y_end)
 ; Cuts memory loads 4x (12 loads -> 3 loads per 8 pixels) by loading each
 ; row once with movdqu at offset -1 and extracting 0, +1 via psrldq to compute
 ; both gx (xmm3) and gy (xmm4) from registers. Uses ONLY volatile xmm0..xmm5.
 ; ----------------------------------------------------------------------------
 sobel_simd:
-    push    rbp
-    mov     rbp, rsp
-    LOAD_4ARGS
+    LOAD_6ARGS
     push    rbx
     push    r12
     push    r13
     push    r14
     push    r15
 
-    movsxd  r12, edx
-    movsxd  r13, ecx
-    mov     r14, rdi
-    mov     r15, rsi
+    CLAMP_CONV_BAND .simd_done, .simd_zero_band
 
-    test    r14, r14
-    jz      .simd_done
-    test    r15, r15
-    jz      .simd_done
-    test    r12, r12
-    jle     .simd_done
-    test    r13, r13
-    jle     .simd_done
-
-    cmp     r12, 3
-    jl      .simd_zero_all
-    cmp     r13, 3
-    jl      .simd_zero_all
-
+    test    r8, r8
+    jnz     .simd_check_bottom
     xor     eax, eax
     mov     rdi, r15
     mov     rcx, r12
     cld
     rep     stosb
 
+.simd_check_bottom:
+    cmp     r9, r13
+    jne     .simd_setup_interior
     mov     rax, r13
     dec     rax
     imul    rax, r12
     lea     rdi, [r15 + rax]
     mov     rcx, r12
     xor     eax, eax
+    cld
     rep     stosb
 
+.simd_setup_interior:
     pxor    xmm5, xmm5              ; xmm5 = 0 for punpcklbw
     mov     rbx, 1
+    cmp     r8, rbx
+    cmovg   rbx, r8
+    dec     r13
+    cmp     r9, r13
+    cmovl   r13, r9
 
 .simd_row_loop:
-    lea     rax, [r13 - 1]
-    cmp     rbx, rax
+    cmp     rbx, r13
     jge     .simd_done
 
     mov     rax, rbx
@@ -360,11 +349,14 @@ sobel_simd:
     inc     rbx
     jmp     .simd_row_loop
 
-.simd_zero_all:
-    mov     rcx, r12
-    imul    rcx, r13
+.simd_zero_band:
+    mov     rax, r8
+    imul    rax, r12
+    lea     rdi, [r15 + rax]
+    mov     rcx, r9
+    sub     rcx, r8
+    imul    rcx, r12
     xor     eax, eax
-    mov     rdi, r15
     cld
     rep     stosb
 
@@ -374,8 +366,7 @@ sobel_simd:
     pop     r13
     pop     r12
     pop     rbx
-    RESTORE_4ARGS
-    pop     rbp
+    RESTORE_6ARGS
     ret
 
 GNU_STACK_NOTE

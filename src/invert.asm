@@ -2,11 +2,14 @@
 ; invert.asm - Scalar and 4x-unrolled SSE2 SIMD pixel inversion (x86-64 NASM)
 ;
 ; C Signature (System V AMD64 ABI):
-;   void invert_scalar        (const uint8_t *src, uint8_t *dst, int w, int h);
-;   void invert_simd          (const uint8_t *src, uint8_t *dst, int w, int h);
-;   void invert_simd_unaligned(const uint8_t *src, uint8_t *dst, int w, int h);
+;   void invert_scalar        (const uint8_t *src, uint8_t *dst,
+;                              int w, int h, int y_start, int y_end);
+;   void invert_simd          (const uint8_t *src, uint8_t *dst,
+;                              int w, int h, int y_start, int y_end);
+;   void invert_simd_unaligned(const uint8_t *src, uint8_t *dst,
+;                              int w, int h, int y_start, int y_end);
 ;
-; Formula: dst[i] = 255 - src[i] (bitwise XOR with 0xFF for unsigned bytes).
+; Formula: dst[i] = 255 - src[i] for rows y in [y_start, y_end).
 ; ============================================================================
 
 %include "abi_macros.inc"
@@ -18,28 +21,16 @@ global invert_simd
 global invert_simd_unaligned
 
 ; ----------------------------------------------------------------------------
-; void invert_scalar(const uint8_t *src, uint8_t *dst, int w, int h)
+; void invert_scalar(const uint8_t *src, uint8_t *dst,
+;                    int w, int h, int y_start, int y_end)
 ; ----------------------------------------------------------------------------
 invert_scalar:
-    push    rbp
-    mov     rbp, rsp
-    LOAD_4ARGS
+    LOAD_6ARGS
     push    rbx
     push    r12
 
-    movsxd  rdx, edx
-    movsxd  rcx, ecx
-    test    rdi, rdi
-    jz      .done
-    test    rsi, rsi
-    jz      .done
-    test    rdx, rdx
-    jle     .done
-    test    rcx, rcx
-    jle     .done
-
+    CLAMP_POINTWISE_BAND .done
     mov     r12, rcx
-    imul    r12, rdx
     xor     rbx, rbx
 
 .scalar_loop:
@@ -54,37 +45,27 @@ invert_scalar:
 .done:
     pop     r12
     pop     rbx
-    RESTORE_4ARGS
-    pop     rbp
+    RESTORE_6ARGS
     ret
 
 ; ----------------------------------------------------------------------------
-; void invert_simd(const uint8_t *src, uint8_t *dst, int w, int h)
+; void invert_simd(const uint8_t *src, uint8_t *dst,
+;                  int w, int h, int y_start, int y_end)
 ; 4x unrolled (64 pixels/iter) using aligned movdqa when ((src|dst)&15)==0,
 ; falling back to movdqu unaligned 4x path otherwise + 16B & scalar tail.
 ; Uses only volatile xmm0..xmm4.
 ; ----------------------------------------------------------------------------
 invert_simd:
-    LOAD_4ARGS
+    LOAD_6ARGS
 
-    movsxd  rdx, edx
-    movsxd  rcx, ecx
-    test    rdi, rdi
-    jz      _invert_done
-    test    rsi, rsi
-    jz      _invert_done
-    test    rdx, rdx
-    jle     _invert_done
-    test    rcx, rcx
-    jle     _invert_done
+    CLAMP_POINTWISE_BAND _invert_done
 
-    ; Runtime 16-byte alignment check on both src and dst
+    ; Runtime 16-byte alignment check on both band-offset src and dst pointers
     mov     rax, rdi
     or      rax, rsi
     test    rax, 15
     jnz     _invert_unaligned_entry
 
-    imul    rcx, rdx                ; rcx = total pixels
     xor     r8, r8                  ; byte offset = 0
     pcmpeqb xmm4, xmm4              ; xmm4 = 16 x 0xFF
 
@@ -126,25 +107,16 @@ invert_simd:
     jmp     _invert_tail_check
 
 ; ----------------------------------------------------------------------------
-; void invert_simd_unaligned(const uint8_t *src, uint8_t *dst, int w, int h)
+; void invert_simd_unaligned(const uint8_t *src, uint8_t *dst,
+;                            int w, int h, int y_start, int y_end)
 ; Identical 4x-unrolled kernel using movdqu for aligned vs unaligned comparison.
 ; ----------------------------------------------------------------------------
 invert_simd_unaligned:
-    LOAD_4ARGS
+    LOAD_6ARGS
 
-    movsxd  rdx, edx
-    movsxd  rcx, ecx
-    test    rdi, rdi
-    jz      _invert_done
-    test    rsi, rsi
-    jz      _invert_done
-    test    rdx, rdx
-    jle     _invert_done
-    test    rcx, rcx
-    jle     _invert_done
+    CLAMP_POINTWISE_BAND _invert_done
 
 _invert_unaligned_entry:
-    imul    rcx, rdx
     xor     r8, r8
     pcmpeqb xmm4, xmm4
 
@@ -196,7 +168,7 @@ _invert_tail_check:
     jl      .tail_loop
 
 _invert_done:
-    RESTORE_4ARGS
+    RESTORE_6ARGS
     ret
 
 GNU_STACK_NOTE

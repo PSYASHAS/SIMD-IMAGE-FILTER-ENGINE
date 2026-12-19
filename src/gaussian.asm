@@ -2,8 +2,10 @@
 ; gaussian.asm - Scalar and Optimized SSE2 SIMD 3x3 Gaussian smoothing
 ;
 ; C Signature (System V AMD64 ABI):
-;   void gaussian_scalar(const uint8_t *src, uint8_t *dst, int w, int h);
-;   void gaussian_simd  (const uint8_t *src, uint8_t *dst, int w, int h);
+;   void gaussian_scalar(const uint8_t *src, uint8_t *dst,
+;                        int w, int h, int y_start, int y_end);
+;   void gaussian_simd  (const uint8_t *src, uint8_t *dst,
+;                        int w, int h, int y_start, int y_end);
 ;
 ; Border Policy: Copy border (perimeter pixels and sub-3x3 images copied).
 ; Kernel [1 2 1; 2 4 2; 1 2 1] / 16:
@@ -39,55 +41,47 @@ global gaussian_simd
 ; void gaussian_scalar(const uint8_t *src, uint8_t *dst, int w, int h)
 ; ----------------------------------------------------------------------------
 gaussian_scalar:
-    push    rbp
-    mov     rbp, rsp
-    LOAD_4ARGS
+    LOAD_6ARGS
     push    rbx
     push    r12
     push    r13
     push    r14
     push    r15
 
-    movsxd  r12, edx
-    movsxd  r13, ecx
-    mov     r14, rdi
-    mov     r15, rsi
+    CLAMP_CONV_BAND .done, .copy_band
 
-    test    r14, r14
-    jz      .done
-    test    r15, r15
-    jz      .done
-    test    r12, r12
-    jle     .done
-    test    r13, r13
-    jle     .done
-
-    cmp     r12, 3
-    jl      .copy_all
-    cmp     r13, 3
-    jl      .copy_all
-
-    ; Copy top border row (y = 0)
+    ; Copy global top border row (y == 0) only if included in band
+    test    r8, r8
+    jnz     .check_bottom
     mov     rsi, r14
     mov     rdi, r15
     mov     rcx, r12
     cld
     rep     movsb
 
-    ; Copy bottom border row (y = h - 1)
+.check_bottom:
+    ; Copy global bottom border row (y == h - 1) only if included in band
+    cmp     r9, r13
+    jne     .setup_interior
     mov     rax, r13
     dec     rax
     imul    rax, r12
     lea     rsi, [r14 + rax]
     lea     rdi, [r15 + rax]
     mov     rcx, r12
+    cld
     rep     movsb
 
+.setup_interior:
     mov     rbx, 1
+    cmp     r8, rbx
+    cmovg   rbx, r8                 ; y_in_start = max(y_start, 1)
+    dec     r13
+    cmp     r9, r13
+    cmovl   r13, r9                 ; r13 = y_in_end = min(y_end, h - 1)
 
 .row_loop:
-    lea     rax, [r13 - 1]
-    cmp     rbx, rax
+    cmp     rbx, r13
     jge     .done
 
     mov     rax, rbx
@@ -145,11 +139,14 @@ gaussian_scalar:
     inc     rbx
     jmp     .row_loop
 
-.copy_all:
-    mov     rcx, r12
-    imul    rcx, r13
-    mov     rsi, r14
-    mov     rdi, r15
+.copy_band:
+    mov     rax, r8
+    imul    rax, r12
+    mov     rcx, r9
+    sub     rcx, r8
+    imul    rcx, r12
+    lea     rsi, [r14 + rax]
+    lea     rdi, [r15 + rax]
     cld
     rep     movsb
 
@@ -159,68 +156,61 @@ gaussian_scalar:
     pop     r13
     pop     r12
     pop     rbx
-    RESTORE_4ARGS
-    pop     rbp
+    RESTORE_6ARGS
     ret
 
 ; ----------------------------------------------------------------------------
-; void gaussian_simd(const uint8_t *src, uint8_t *dst, int w, int h)
+; void gaussian_simd(const uint8_t *src, uint8_t *dst,
+;                    int w, int h, int y_start, int y_end)
 ; 2x vertically unrolled (rows y and y+1 simultaneously) + horizontal
 ; movdqu/psrldq register reuse: processes 16 output pixels from just 4 loads
 ; (reusing H(y) in xmm2 and H(y+1) in xmm3 across both output rows).
 ; Uses ONLY volatile xmm0..xmm5.
 ; ----------------------------------------------------------------------------
 gaussian_simd:
-    push    rbp
-    mov     rbp, rsp
-    LOAD_4ARGS
+    LOAD_6ARGS
     push    rbx
     push    r12
     push    r13
     push    r14
     push    r15
 
-    movsxd  r12, edx                ; width
-    movsxd  r13, ecx                ; height
-    mov     r14, rdi                ; src
-    mov     r15, rsi                ; dst
+    CLAMP_CONV_BAND .simd_done, .simd_copy_band
 
-    test    r14, r14
-    jz      .simd_done
-    test    r15, r15
-    jz      .simd_done
-    test    r12, r12
-    jle     .simd_done
-    test    r13, r13
-    jle     .simd_done
-
-    cmp     r12, 3
-    jl      .simd_copy_all
-    cmp     r13, 3
-    jl      .simd_copy_all
-
-    ; Copy top border row (y = 0)
+    ; Copy global top border row (y == 0) only if included in band
+    test    r8, r8
+    jnz     .simd_check_bottom
     mov     rsi, r14
     mov     rdi, r15
     mov     rcx, r12
     cld
     rep     movsb
 
-    ; Copy bottom border row (y = h - 1)
+.simd_check_bottom:
+    ; Copy global bottom border row (y == h - 1) only if included in band
+    cmp     r9, r13
+    jne     .simd_setup_interior
     mov     rax, r13
     dec     rax
     imul    rax, r12
     lea     rsi, [r14 + rax]
     lea     rdi, [r15 + rax]
     mov     rcx, r12
+    cld
     rep     movsb
 
+.simd_setup_interior:
     pxor    xmm5, xmm5              ; xmm5 = 0 for punpcklbw zero-extension
-    mov     rbx, 1                  ; y = 1
+    mov     rbx, 1
+    cmp     r8, rbx
+    cmovg   rbx, r8                 ; y_in_start = max(y_start, 1)
+    dec     r13
+    cmp     r9, r13
+    cmovl   r13, r9                 ; r13 = y_in_end = min(y_end, h - 1)
 
-; --- 2x vertically unrolled row loop: y and y+1 together while y < h - 2 ---
+; --- 2x vertically unrolled row loop: y and y+1 together while y < y_in_end - 1 ---
 .simd_2row_loop:
-    lea     rax, [r13 - 2]
+    lea     rax, [r13 - 1]
     cmp     rbx, rax
     jge     .simd_single_row_check
 
@@ -354,10 +344,9 @@ gaussian_simd:
     add     rbx, 2
     jmp     .simd_2row_loop
 
-; --- Leftover single interior row when (h - 2) is odd ---
+; --- Leftover single interior row when (y_in_end - y_in_start) is odd ---
 .simd_single_row_check:
-    lea     rax, [r13 - 1]
-    cmp     rbx, rax
+    cmp     rbx, r13
     jge     .simd_done
 
     mov     rax, rbx
@@ -434,11 +423,14 @@ gaussian_simd:
     jl      .simd_1row_tail_loop
     jmp     .simd_done
 
-.simd_copy_all:
-    mov     rcx, r12
-    imul    rcx, r13
-    mov     rsi, r14
-    mov     rdi, r15
+.simd_copy_band:
+    mov     rax, r8
+    imul    rax, r12
+    mov     rcx, r9
+    sub     rcx, r8
+    imul    rcx, r12
+    lea     rsi, [r14 + rax]
+    lea     rdi, [r15 + rax]
     cld
     rep     movsb
 
@@ -448,8 +440,7 @@ gaussian_simd:
     pop     r13
     pop     r12
     pop     rbx
-    RESTORE_4ARGS
-    pop     rbp
+    RESTORE_6ARGS
     ret
 
 GNU_STACK_NOTE

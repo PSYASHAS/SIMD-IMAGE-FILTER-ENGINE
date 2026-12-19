@@ -6,12 +6,17 @@
 ;
 ; Exports:
 ;   int  cpu_supports_avx2(void);
-;   void invert_avx2(const uint8_t *src, uint8_t *dst, int w, int h);
+;   void invert_avx2(const uint8_t *src, uint8_t *dst,
+;                    int w, int h, int y_start, int y_end);
 ;   void brightness_contrast_avx2(const uint8_t *src, uint8_t *dst,
-;                                 int w, int h, int brightness, int contrast_pct);
-;   void gaussian_avx2(const uint8_t *src, uint8_t *dst, int w, int h);
-;   void sharpen_avx2(const uint8_t *src, uint8_t *dst, int w, int h);
-;   void sobel_avx2(const uint8_t *src, uint8_t *dst, int w, int h);
+;                                 int w, int h, int y_start, int y_end,
+;                                 int brightness, int contrast_pct);
+;   void gaussian_avx2(const uint8_t *src, uint8_t *dst,
+;                      int w, int h, int y_start, int y_end);
+;   void sharpen_avx2(const uint8_t *src, uint8_t *dst,
+;                     int w, int h, int y_start, int y_end);
+;   void sobel_avx2(const uint8_t *src, uint8_t *dst,
+;                   int w, int h, int y_start, int y_end);
 ; ============================================================================
 
 %include "abi_macros.inc"
@@ -70,23 +75,13 @@ cpu_supports_avx2:
     ret
 
 ; ----------------------------------------------------------------------------
-; void invert_avx2(const uint8_t *src, uint8_t *dst, int w, int h)
+; void invert_avx2(const uint8_t *src, uint8_t *dst,
+;                  int w, int h, int y_start, int y_end)
 ; 2x unrolled 256-bit (64 px/iter) + 32B loop + scalar tail + vzeroupper.
 ; ----------------------------------------------------------------------------
 invert_avx2:
-    LOAD_4ARGS
-    movsxd  rdx, edx
-    movsxd  rcx, ecx
-    test    rdi, rdi
-    jz      .done
-    test    rsi, rsi
-    jz      .done
-    test    rdx, rdx
-    jle     .done
-    test    rcx, rcx
-    jle     .done
-
-    imul    rcx, rdx
+    LOAD_6ARGS
+    CLAMP_POINTWISE_BAND .done
     xor     r8, r8
     vpcmpeqb ymm4, ymm4, ymm4       ; 32 x 0xFF
 
@@ -134,16 +129,16 @@ invert_avx2:
 .done_vzero:
     vzeroupper
 .done:
-    RESTORE_4ARGS
+    RESTORE_6ARGS
     ret
 
 ; ----------------------------------------------------------------------------
-; void brightness_contrast_avx2(src, dst, w, h, brightness, contrast_pct)
+; void brightness_contrast_avx2(src, dst, w, h, y_start, y_end, b, c_pct)
 ; - Fast path (contrast == 100): 32 px/iter vpaddusb / vpsubusb + tail
 ; - Contrast path: 16 px/iter vpmovzxbw + vpmullw + vpmulhw /100 + packuswb
 ; ----------------------------------------------------------------------------
 brightness_contrast_avx2:
-    LOAD_6ARGS
+    LOAD_8ARGS
     push    rbx
     push    r12
     push    r13
@@ -155,21 +150,10 @@ brightness_contrast_avx2:
     sub     rsp, 160
     mov     [rsp + 128], rax
 
-    movsxd  rdx, edx
-    movsxd  rcx, ecx
-    test    rdi, rdi
-    jz      .done
-    test    rsi, rsi
-    jz      .done
-    test    rdx, rdx
-    jle     .done
-    test    rcx, rcx
-    jle     .done
-
+    mov     r14d, r10d              ; brightness
+    mov     r13d, r11d              ; contrast_pct
+    CLAMP_POINTWISE_BAND .done
     mov     r12, rcx
-    imul    r12, rdx
-    mov     r13d, r9d
-    mov     r14d, r8d
     mov     r15d, 100
 
     cmp     r13d, 0
@@ -304,61 +288,54 @@ brightness_contrast_avx2:
     pop     r13
     pop     r12
     pop     rbx
-    RESTORE_6ARGS
+    RESTORE_8ARGS
     ret
 
 ; ----------------------------------------------------------------------------
-; void gaussian_avx2(const uint8_t *src, uint8_t *dst, int w, int h)
+; void gaussian_avx2(const uint8_t *src, uint8_t *dst,
+;                    int w, int h, int y_start, int y_end)
 ; 16 interior pixels/iter using vpmovzxbw + 3-operand AVX2 + vzeroupper.
 ; ----------------------------------------------------------------------------
 gaussian_avx2:
-    push    rbp
-    mov     rbp, rsp
-    LOAD_4ARGS
+    LOAD_6ARGS
     push    rbx
     push    r12
     push    r13
     push    r14
     push    r15
 
-    movsxd  r12, edx
-    movsxd  r13, ecx
-    mov     r14, rdi
-    mov     r15, rsi
+    CLAMP_CONV_BAND .done, .copy_band
 
-    test    r14, r14
-    jz      .done
-    test    r15, r15
-    jz      .done
-    test    r12, r12
-    jle     .done
-    test    r13, r13
-    jle     .done
-
-    cmp     r12, 3
-    jl      .copy_all
-    cmp     r13, 3
-    jl      .copy_all
-
+    test    r8, r8
+    jnz     .check_bottom
     mov     rsi, r14
     mov     rdi, r15
     mov     rcx, r12
     cld
     rep     movsb
 
+.check_bottom:
+    cmp     r9, r13
+    jne     .setup_interior
     mov     rax, r13
     dec     rax
     imul    rax, r12
     lea     rsi, [r14 + rax]
     lea     rdi, [r15 + rax]
     mov     rcx, r12
+    cld
     rep     movsb
 
+.setup_interior:
     mov     rbx, 1
+    cmp     r8, rbx
+    cmovg   rbx, r8
+    dec     r13
+    cmp     r9, r13
+    cmovl   r13, r9
 
 .row_loop:
-    lea     rax, [r13 - 1]
-    cmp     rbx, rax
+    cmp     rbx, r13
     jge     .done
 
     mov     rax, rbx
@@ -460,11 +437,14 @@ gaussian_avx2:
     inc     rbx
     jmp     .row_loop
 
-.copy_all:
-    mov     rcx, r12
-    imul    rcx, r13
-    mov     rsi, r14
-    mov     rdi, r15
+.copy_band:
+    mov     rax, r8
+    imul    rax, r12
+    mov     rcx, r9
+    sub     rcx, r8
+    imul    rcx, r12
+    lea     rsi, [r14 + rax]
+    lea     rdi, [r15 + rax]
     cld
     rep     movsb
 
@@ -475,65 +455,57 @@ gaussian_avx2:
     pop     r13
     pop     r12
     pop     rbx
-    RESTORE_4ARGS
-    pop     rbp
+    RESTORE_6ARGS
     ret
 
 ; ----------------------------------------------------------------------------
-; void sharpen_avx2(const uint8_t *src, uint8_t *dst, int w, int h)
+; void sharpen_avx2(const uint8_t *src, uint8_t *dst,
+;                   int w, int h, int y_start, int y_end)
 ; 16 interior pixels/iter using vpmovzxbw + vpmullw + vpackuswb + vzeroupper.
 ; ----------------------------------------------------------------------------
 sharpen_avx2:
-    push    rbp
-    mov     rbp, rsp
-    LOAD_4ARGS
+    LOAD_6ARGS
     push    rbx
     push    r12
     push    r13
     push    r14
     push    r15
 
-    movsxd  r12, edx
-    movsxd  r13, ecx
-    mov     r14, rdi
-    mov     r15, rsi
+    CLAMP_CONV_BAND .done, .copy_band
 
-    test    r14, r14
-    jz      .done
-    test    r15, r15
-    jz      .done
-    test    r12, r12
-    jle     .done
-    test    r13, r13
-    jle     .done
-
-    cmp     r12, 3
-    jl      .copy_all
-    cmp     r13, 3
-    jl      .copy_all
-
+    test    r8, r8
+    jnz     .check_bottom
     mov     rsi, r14
     mov     rdi, r15
     mov     rcx, r12
     cld
     rep     movsb
 
+.check_bottom:
+    cmp     r9, r13
+    jne     .setup_interior
     mov     rax, r13
     dec     rax
     imul    rax, r12
     lea     rsi, [r14 + rax]
     lea     rdi, [r15 + rax]
     mov     rcx, r12
+    cld
     rep     movsb
 
+.setup_interior:
     mov     eax, 5
     vmovd   xmm4, eax
     vpbroadcastw ymm4, xmm4         ; 16 x int16(5)
     mov     rbx, 1
+    cmp     r8, rbx
+    cmovg   rbx, r8
+    dec     r13
+    cmp     r9, r13
+    cmovl   r13, r9
 
 .row_loop:
-    lea     rax, [r13 - 1]
-    cmp     rbx, rax
+    cmp     rbx, r13
     jge     .done
 
     mov     rax, rbx
@@ -608,11 +580,14 @@ sharpen_avx2:
     inc     rbx
     jmp     .row_loop
 
-.copy_all:
-    mov     rcx, r12
-    imul    rcx, r13
-    mov     rsi, r14
-    mov     rdi, r15
+.copy_band:
+    mov     rax, r8
+    imul    rax, r12
+    mov     rcx, r9
+    sub     rcx, r8
+    imul    rcx, r12
+    lea     rsi, [r14 + rax]
+    lea     rdi, [r15 + rax]
     cld
     rep     movsb
 
@@ -623,62 +598,54 @@ sharpen_avx2:
     pop     r13
     pop     r12
     pop     rbx
-    RESTORE_4ARGS
-    pop     rbp
+    RESTORE_6ARGS
     ret
 
 ; ----------------------------------------------------------------------------
-; void sobel_avx2(const uint8_t *src, uint8_t *dst, int w, int h)
+; void sobel_avx2(const uint8_t *src, uint8_t *dst,
+;                 int w, int h, int y_start, int y_end)
 ; 16 interior pixels/iter using vpmovzxbw + vpabsw (AVX2!) + vpackuswb.
 ; ----------------------------------------------------------------------------
 sobel_avx2:
-    push    rbp
-    mov     rbp, rsp
-    LOAD_4ARGS
+    LOAD_6ARGS
     push    rbx
     push    r12
     push    r13
     push    r14
     push    r15
 
-    movsxd  r12, edx
-    movsxd  r13, ecx
-    mov     r14, rdi
-    mov     r15, rsi
+    CLAMP_CONV_BAND .done, .zero_band
 
-    test    r14, r14
-    jz      .done
-    test    r15, r15
-    jz      .done
-    test    r12, r12
-    jle     .done
-    test    r13, r13
-    jle     .done
-
-    cmp     r12, 3
-    jl      .zero_all
-    cmp     r13, 3
-    jl      .zero_all
-
+    test    r8, r8
+    jnz     .check_bottom
     xor     eax, eax
     mov     rdi, r15
     mov     rcx, r12
     cld
     rep     stosb
 
+.check_bottom:
+    cmp     r9, r13
+    jne     .setup_interior
     mov     rax, r13
     dec     rax
     imul    rax, r12
     lea     rdi, [r15 + rax]
     mov     rcx, r12
     xor     eax, eax
+    cld
     rep     stosb
 
+.setup_interior:
     mov     rbx, 1
+    cmp     r8, rbx
+    cmovg   rbx, r8
+    dec     r13
+    cmp     r9, r13
+    cmovl   r13, r9
 
 .row_loop:
-    lea     rax, [r13 - 1]
-    cmp     rbx, rax
+    cmp     rbx, r13
     jge     .done
 
     mov     rax, rbx
@@ -803,11 +770,14 @@ sobel_avx2:
     inc     rbx
     jmp     .row_loop
 
-.zero_all:
-    mov     rcx, r12
-    imul    rcx, r13
+.zero_band:
+    mov     rax, r8
+    imul    rax, r12
+    lea     rdi, [r15 + rax]
+    mov     rcx, r9
+    sub     rcx, r8
+    imul    rcx, r12
     xor     eax, eax
-    mov     rdi, r15
     cld
     rep     stosb
 
@@ -818,8 +788,7 @@ sobel_avx2:
     pop     r13
     pop     r12
     pop     rbx
-    RESTORE_4ARGS
-    pop     rbp
+    RESTORE_6ARGS
     ret
 
 GNU_STACK_NOTE

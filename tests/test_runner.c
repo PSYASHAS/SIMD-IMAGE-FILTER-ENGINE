@@ -1,4 +1,5 @@
 #include "bench.h"
+#include "c_autovec.h"
 #include "filters.h"
 #include "pgm.h"
 #include "ref_filters.h"
@@ -167,47 +168,72 @@ static int write_raw_bytes(const char *path, const void *data, size_t len) {
     return 0;
 }
 
+static void run_c_reference_band(FilterType filter, const uint8_t *src, uint8_t *dst,
+                                 int w, int h, int y0, int y1,
+                                 int brightness, int contrast_pct) {
+    switch (filter) {
+        case FILTER_INVERT:              ref_invert(src, dst, w, h, y0, y1); break;
+        case FILTER_SOBEL:               ref_sobel(src, dst, w, h, y0, y1); break;
+        case FILTER_GAUSSIAN:            ref_gauss(src, dst, w, h, y0, y1); break;
+        case FILTER_SHARPEN:             ref_sharpen(src, dst, w, h, y0, y1); break;
+        case FILTER_BRIGHTNESS_CONTRAST: ref_bc(src, dst, w, h, y0, y1, brightness, contrast_pct); break;
+    }
+}
+
+static void run_autovec_band(FilterType filter, const uint8_t *src, uint8_t *dst,
+                             int w, int h, int y0, int y1,
+                             int brightness, int contrast_pct) {
+    switch (filter) {
+        case FILTER_INVERT:              autovec_invert(src, dst, w, h, y0, y1); break;
+        case FILTER_SOBEL:               autovec_sobel(src, dst, w, h, y0, y1); break;
+        case FILTER_GAUSSIAN:            autovec_gauss(src, dst, w, h, y0, y1); break;
+        case FILTER_SHARPEN:             autovec_sharpen(src, dst, w, h, y0, y1); break;
+        case FILTER_BRIGHTNESS_CONTRAST: autovec_bc(src, dst, w, h, y0, y1, brightness, contrast_pct); break;
+    }
+}
+
 static void run_c_reference(FilterType filter, const uint8_t *src, uint8_t *dst,
                             int w, int h, int brightness, int contrast_pct) {
+    run_c_reference_band(filter, src, dst, w, h, 0, h, brightness, contrast_pct);
+}
+
+static void run_asm_filter_band(FilterType filter, ExecMode mode,
+                                const uint8_t *src, uint8_t *dst,
+                                int w, int h, int y0, int y1,
+                                int brightness, int contrast_pct) {
     switch (filter) {
-        case FILTER_INVERT:              ref_invert(src, dst, w, h); break;
-        case FILTER_SOBEL:               ref_sobel(src, dst, w, h); break;
-        case FILTER_GAUSSIAN:            ref_gauss(src, dst, w, h); break;
-        case FILTER_SHARPEN:             ref_sharpen(src, dst, w, h); break;
-        case FILTER_BRIGHTNESS_CONTRAST: ref_bc(src, dst, w, h, brightness, contrast_pct); break;
+        case FILTER_INVERT:
+            if (mode == EXEC_AVX2)      invert_avx2(src, dst, w, h, y0, y1);
+            else if (mode == EXEC_SIMD) invert_simd(src, dst, w, h, y0, y1);
+            else                        invert_scalar(src, dst, w, h, y0, y1);
+            break;
+        case FILTER_SOBEL:
+            if (mode == EXEC_AVX2)      sobel_avx2(src, dst, w, h, y0, y1);
+            else if (mode == EXEC_SIMD) sobel_simd(src, dst, w, h, y0, y1);
+            else                        sobel_scalar(src, dst, w, h, y0, y1);
+            break;
+        case FILTER_GAUSSIAN:
+            if (mode == EXEC_AVX2)      gaussian_avx2(src, dst, w, h, y0, y1);
+            else if (mode == EXEC_SIMD) gaussian_simd(src, dst, w, h, y0, y1);
+            else                        gaussian_scalar(src, dst, w, h, y0, y1);
+            break;
+        case FILTER_SHARPEN:
+            if (mode == EXEC_AVX2)      sharpen_avx2(src, dst, w, h, y0, y1);
+            else if (mode == EXEC_SIMD) sharpen_simd(src, dst, w, h, y0, y1);
+            else                        sharpen_scalar(src, dst, w, h, y0, y1);
+            break;
+        case FILTER_BRIGHTNESS_CONTRAST:
+            if (mode == EXEC_AVX2)      brightness_contrast_avx2(src, dst, w, h, y0, y1, brightness, contrast_pct);
+            else if (mode == EXEC_SIMD) brightness_contrast_simd(src, dst, w, h, y0, y1, brightness, contrast_pct);
+            else                        brightness_contrast_scalar(src, dst, w, h, y0, y1, brightness, contrast_pct);
+            break;
     }
 }
 
 static void run_asm_filter(FilterType filter, ExecMode mode,
                            const uint8_t *src, uint8_t *dst,
                            int w, int h, int brightness, int contrast_pct) {
-    switch (filter) {
-        case FILTER_INVERT:
-            if (mode == EXEC_AVX2)      invert_avx2(src, dst, w, h);
-            else if (mode == EXEC_SIMD) invert_simd(src, dst, w, h);
-            else                        invert_scalar(src, dst, w, h);
-            break;
-        case FILTER_SOBEL:
-            if (mode == EXEC_AVX2)      sobel_avx2(src, dst, w, h);
-            else if (mode == EXEC_SIMD) sobel_simd(src, dst, w, h);
-            else                        sobel_scalar(src, dst, w, h);
-            break;
-        case FILTER_GAUSSIAN:
-            if (mode == EXEC_AVX2)      gaussian_avx2(src, dst, w, h);
-            else if (mode == EXEC_SIMD) gaussian_simd(src, dst, w, h);
-            else                        gaussian_scalar(src, dst, w, h);
-            break;
-        case FILTER_SHARPEN:
-            if (mode == EXEC_AVX2)      sharpen_avx2(src, dst, w, h);
-            else if (mode == EXEC_SIMD) sharpen_simd(src, dst, w, h);
-            else                        sharpen_scalar(src, dst, w, h);
-            break;
-        case FILTER_BRIGHTNESS_CONTRAST:
-            if (mode == EXEC_AVX2)      brightness_contrast_avx2(src, dst, w, h, brightness, contrast_pct);
-            else if (mode == EXEC_SIMD) brightness_contrast_simd(src, dst, w, h, brightness, contrast_pct);
-            else                        brightness_contrast_scalar(src, dst, w, h, brightness, contrast_pct);
-            break;
-    }
+    run_asm_filter_band(filter, mode, src, dst, w, h, 0, h, brightness, contrast_pct);
 }
 
 static int compare_asm_to_c_reference(const FilterSpec *spec, const PGMImage *src,
@@ -275,35 +301,35 @@ static int test_c_reference_unit_cases(void) {
     uint8_t out[9];
 
     /* 1. ref_invert */
-    ref_invert(img3x3, out, 3, 3);
+    ref_invert(img3x3, out, 3, 3, 0, 3);
     const uint8_t exp_inv[9] = {245, 175, 55, 215, 105, 35, 255, 127, 0};
     if (memcmp(out, exp_inv, 9) != 0) fail++;
 
     /* 2. ref_sobel: zero border, center gx=805, gy=141 -> |gx|+|gy|=946 -> clamp 255 */
-    ref_sobel(img3x3, out, 3, 3);
+    ref_sobel(img3x3, out, 3, 3, 0, 3);
     const uint8_t exp_sob[9] = {0, 0, 0, 0, 255, 0, 0, 0, 0};
     if (memcmp(out, exp_sob, 9) != 0) fail++;
 
     /* 3. ref_gauss: copy border, center sum=(10+160+200+80+600+440+0+256+255)=2001 -> 2001>>4=125 */
-    ref_gauss(img3x3, out, 3, 3);
+    ref_gauss(img3x3, out, 3, 3, 0, 3);
     const uint8_t exp_gau[9] = {10, 80, 200, 40, 125, 220, 0, 128, 255};
     if (memcmp(out, exp_gau, 9) != 0) fail++;
 
     /* 4. ref_sharpen: copy border, center=5*150 - 80 - 40 - 220 - 128 = 282 -> clamp 255 */
-    ref_sharpen(img3x3, out, 3, 3);
+    ref_sharpen(img3x3, out, 3, 3, 0, 3);
     const uint8_t exp_shp[9] = {10, 80, 200, 40, 255, 220, 0, 128, 255};
     if (memcmp(out, exp_shp, 9) != 0) fail++;
 
     /* 5. ref_bc: brightness=+20, contrast=150% -> ((p-128)*150)/100 + 128 + 20 */
-    ref_bc(img3x3, out, 3, 3, 20, 150);
+    ref_bc(img3x3, out, 3, 3, 0, 3, 20, 150);
     const uint8_t exp_bc[9] = {0, 76, 255, 16, 181, 255, 0, 148, 255};
     if (memcmp(out, exp_bc, 9) != 0) fail++;
 
     /* 1x1 border handling check */
     uint8_t p1 = 77, o1 = 0;
-    ref_sobel(&p1, &o1, 1, 1);  if (o1 != 0) fail++;
-    ref_gauss(&p1, &o1, 1, 1);  if (o1 != 77) fail++;
-    ref_sharpen(&p1, &o1, 1, 1); if (o1 != 77) fail++;
+    ref_sobel(&p1, &o1, 1, 1, 0, 1);  if (o1 != 0) fail++;
+    ref_gauss(&p1, &o1, 1, 1, 0, 1);  if (o1 != 77) fail++;
+    ref_sharpen(&p1, &o1, 1, 1, 0, 1); if (o1 != 77) fail++;
 
     if (fail == 0) {
         printf("PASS\n");
@@ -471,7 +497,7 @@ int main(int argc, char **argv) {
         if (!c_inv) {
             case_fail++;
         } else {
-            ref_invert(src->data, c_inv->data, src->width, src->height);
+            ref_invert(src->data, c_inv->data, src->width, src->height, 0, src->height);
             case_fail += verify_exact("ref_invert_vs_disk", c_inv, ref);
             pgm_free(c_inv);
         }
@@ -578,17 +604,17 @@ int main(int argc, char **argv) {
                 raw_in[k] = (uint8_t)(k * 3 + 7);
             }
             /* Deliberately pass +1 misaligned buffer pointers of size 67 (4x16 + 3 tail) */
-            ref_invert(raw_in + 1, raw_ref + 1, 67, 1);
-            invert_simd(raw_in + 1, raw_out + 1, 67, 1);
+            ref_invert(raw_in + 1, raw_ref + 1, 67, 1, 0, 1);
+            invert_simd(raw_in + 1, raw_out + 1, 67, 1, 0, 1);
             if (memcmp(raw_out + 1, raw_ref + 1, 67) != 0) aln_fail++;
             memset(raw_out, 0, sizeof(raw_out));
-            invert_simd_unaligned(raw_in + 1, raw_out + 1, 67, 1);
+            invert_simd_unaligned(raw_in + 1, raw_out + 1, 67, 1, 0, 1);
             if (memcmp(raw_out + 1, raw_ref + 1, 67) != 0) aln_fail++;
-            ref_bc(raw_in + 1, raw_ref + 1, 67, 1, 20, 100);
-            brightness_contrast_simd(raw_in + 1, raw_out + 1, 67, 1, 20, 100);
+            ref_bc(raw_in + 1, raw_ref + 1, 67, 1, 0, 1, 20, 100);
+            brightness_contrast_simd(raw_in + 1, raw_out + 1, 67, 1, 0, 1, 20, 100);
             if (memcmp(raw_out + 1, raw_ref + 1, 67) != 0) aln_fail++;
-            ref_bc(raw_in + 1, raw_ref + 1, 67, 1, 20, 150);
-            brightness_contrast_simd(raw_in + 1, raw_out + 1, 67, 1, 20, 150);
+            ref_bc(raw_in + 1, raw_ref + 1, 67, 1, 0, 1, 20, 150);
+            brightness_contrast_simd(raw_in + 1, raw_out + 1, 67, 1, 0, 1, 20, 150);
             if (memcmp(raw_out + 1, raw_ref + 1, 67) != 0) aln_fail++;
         }
         pgm_free(aln_src);
@@ -604,22 +630,27 @@ int main(int argc, char **argv) {
         printf("[TEST] asm_null_and_empty_guards (CPU AVX2=%s)... ",
                cpu_supports_avx2() ? "YES" : "NO");
         uint8_t dummy = 42;
-        invert_scalar(NULL, &dummy, 1, 1);
-        invert_simd(&dummy, NULL, 1, 1);
-        sobel_scalar(NULL, &dummy, 0, 5);
-        sobel_simd(&dummy, &dummy, 5, 0);
-        gaussian_scalar(NULL, &dummy, -1, 5);
-        gaussian_simd(&dummy, NULL, 5, 5);
-        sharpen_scalar(NULL, &dummy, 5, 5);
-        sharpen_simd(&dummy, &dummy, 0, 0);
-        brightness_contrast_scalar(NULL, &dummy, 5, 5, 10, 100);
-        brightness_contrast_simd(&dummy, NULL, 5, 5, 10, 100);
+        invert_scalar(NULL, &dummy, 1, 1, 0, 1);
+        invert_simd(&dummy, NULL, 1, 1, 0, 1);
+        sobel_scalar(NULL, &dummy, 0, 5, 0, 5);
+        sobel_simd(&dummy, &dummy, 5, 0, 0, 5);
+        gaussian_scalar(NULL, &dummy, -1, 5, 0, 5);
+        gaussian_simd(&dummy, NULL, 5, 5, 0, 5);
+        sharpen_scalar(NULL, &dummy, 5, 5, 0, 5);
+        sharpen_simd(&dummy, &dummy, 0, 0, 0, 0);
+        brightness_contrast_scalar(NULL, &dummy, 5, 5, 0, 5, 10, 100);
+        brightness_contrast_simd(&dummy, NULL, 5, 5, 0, 5, 10, 100);
+        invert_scalar(&dummy, &dummy, 1, 1, 1, 1);   /* empty band */
+        sobel_simd(&dummy, &dummy, 1, 1, 5, 2);      /* reversed band */
+        gaussian_simd(&dummy, &dummy, 1, 1, -3, 0);  /* before-0 band */
+        sharpen_scalar(&dummy, &dummy, 1, 1, 1, 4);  /* beyond-h band */
         if (cpu_supports_avx2()) {
-            invert_avx2(NULL, &dummy, 1, 1);
-            sobel_avx2(&dummy, &dummy, 5, 0);
-            gaussian_avx2(NULL, &dummy, -1, 5);
-            sharpen_avx2(&dummy, NULL, 5, 5);
-            brightness_contrast_avx2(NULL, &dummy, 5, 5, 10, 100);
+            invert_avx2(NULL, &dummy, 1, 1, 0, 1);
+            sobel_avx2(&dummy, &dummy, 5, 0, 0, 5);
+            gaussian_avx2(NULL, &dummy, -1, 5, 0, 5);
+            sharpen_avx2(&dummy, NULL, 5, 5, 0, 5);
+            brightness_contrast_avx2(NULL, &dummy, 5, 5, 0, 5, 10, 100);
+            sobel_avx2(&dummy, &dummy, 1, 1, 1, 1);
         }
         if (dummy == 42) {
             printf("PASS\n");
@@ -630,7 +661,100 @@ int main(int argc, char **argv) {
 
         failures += test_c_reference_unit_cases();
         failures += test_pgm_parser_edge_cases();
-        printf("Note: All 5 scalar AND SSE2 SIMD filters verified byte-for-byte vs C ref.\n");
+
+        /* Phase 10 Checkpoint: Two-half (0..h/2, h/2..h) & multi-band splits == full call */
+        printf("[TEST] phase10_band_split (2-halves + odd bands + poison check)... ");
+        int split_fail = 0;
+        const int has_avx2 = cpu_supports_avx2();
+        for (size_t i = 0; i < num_cases; i++) {
+            PGMImage *src = pgm_load(kTestCases[i].input_path);
+            if (!src) {
+                split_fail++;
+                continue;
+            }
+            int w = src->width, h = src->height, mid = h / 2;
+            PGMImage *dst_full = pgm_create(w, h, 255);
+            PGMImage *dst_split = pgm_create(w, h, 255);
+            if (!dst_full || !dst_split) {
+                pgm_free(src);
+                pgm_free(dst_full);
+                pgm_free(dst_split);
+                split_fail++;
+                continue;
+            }
+            size_t total = (size_t)w * (size_t)h;
+
+            for (size_t f = 0; f < num_filters; f++) {
+                FilterType ft = kFilters[f].type;
+
+                /* 1. C Reference: full vs 2 halves */
+                memset(dst_split->data, 0xAA, total);
+                run_c_reference_band(ft, src->data, dst_full->data, w, h, 0, h, brightness, contrast_pct);
+                run_c_reference_band(ft, src->data, dst_split->data, w, h, 0, mid, brightness, contrast_pct);
+                run_c_reference_band(ft, src->data, dst_split->data, w, h, mid, h, brightness, contrast_pct);
+                if (verify_exact("band_ref", dst_split, dst_full) != 0) split_fail++;
+
+                /* 2. GCC AutoVec C: full vs 2 halves */
+                memset(dst_split->data, 0xAA, total);
+                run_autovec_band(ft, src->data, dst_split->data, w, h, 0, mid, brightness, contrast_pct);
+                run_autovec_band(ft, src->data, dst_split->data, w, h, mid, h, brightness, contrast_pct);
+                if (verify_exact("band_autovec", dst_split, dst_full) != 0) split_fail++;
+
+                /* 3. Scalar ASM, SSE2 ASM, AVX2 ASM: full vs 2 halves + 4-band poison test */
+                ExecMode modes[3] = {EXEC_SCALAR, EXEC_SIMD, EXEC_AVX2};
+                int nmodes = has_avx2 ? 3 : 2;
+                for (int m = 0; m < nmodes; m++) {
+                    memset(dst_split->data, 0xAA, total);
+                    run_asm_filter_band(ft, modes[m], src->data, dst_split->data, w, h, 0, mid, brightness, contrast_pct);
+                    /* Ensure upper band did not overwrite bottom half */
+                    for (size_t k = (size_t)mid * (size_t)w; k < total; k++) {
+                        if (dst_split->data[k] != 0xAA) {
+                            split_fail++;
+                            break;
+                        }
+                    }
+                    run_asm_filter_band(ft, modes[m], src->data, dst_split->data, w, h, mid, h, brightness, contrast_pct);
+                    if (verify_exact("band_asm_halves", dst_split, dst_full) != 0) split_fail++;
+
+                    /* Multi-cut disjoint odd row boundaries: [0,1), [1,2), [2,h-1), [h-1,h) */
+                    memset(dst_split->data, 0xAA, total);
+                    int c1 = (1 < h) ? 1 : h;
+                    int c2 = (2 < h) ? 2 : h;
+                    int c3 = (h - 1 > c2) ? (h - 1) : c2;
+                    int cuts[5] = {0, c1, c2, c3, h};
+                    for (int c = 0; c < 4; c++) {
+                        run_asm_filter_band(ft, modes[m], src->data, dst_split->data,
+                                            w, h, cuts[c], cuts[c + 1], brightness, contrast_pct);
+                    }
+                    if (verify_exact("band_asm_multicut", dst_split, dst_full) != 0) split_fail++;
+                }
+            }
+
+            /* 4. Extra check for SSE2 fast-path (contrast==100) + invert_simd_unaligned halves */
+            memset(dst_split->data, 0xAA, total);
+            ref_bc(src->data, dst_full->data, w, h, 0, h, 20, 100);
+            brightness_contrast_simd(src->data, dst_split->data, w, h, 0, mid, 20, 100);
+            brightness_contrast_simd(src->data, dst_split->data, w, h, mid, h, 20, 100);
+            if (verify_exact("band_bc_fast_simd", dst_split, dst_full) != 0) split_fail++;
+
+            memset(dst_split->data, 0xAA, total);
+            ref_invert(src->data, dst_full->data, w, h, 0, h);
+            invert_simd_unaligned(src->data, dst_split->data, w, h, 0, mid);
+            invert_simd_unaligned(src->data, dst_split->data, w, h, mid, h);
+            if (verify_exact("band_invert_unaligned", dst_split, dst_full) != 0) split_fail++;
+
+            pgm_free(src);
+            pgm_free(dst_full);
+            pgm_free(dst_split);
+        }
+        if (split_fail == 0) {
+            printf("PASS\n");
+        } else {
+            printf("FAIL (%d check(s))\n", split_fail);
+            failures++;
+        }
+
+        printf("Note: All 5 scalar, SSE2, AVX2 & C ref filters verified byte-for-byte including band splits.\n");
     }
 
     printf("=== Summary: %zu/%zu image suites %s ===\n",

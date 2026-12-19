@@ -18,33 +18,69 @@ static inline int iabs(int v) {
     return (v < 0) ? -v : v;
 }
 
-void ref_invert(const uint8_t *src, uint8_t *dst, int w, int h) {
-    if (!src || !dst || w <= 0 || h <= 0) {
-        return;
+static inline int clamp_band(int w, int h, int *y_start, int *y_end) {
+    if (w <= 0 || h <= 0) {
+        return 0;
     }
-    size_t total = (size_t)w * (size_t)h;
-    for (size_t i = 0; i < total; i++) {
-        dst[i] = (uint8_t)(255 - src[i]);
+    int ys = (*y_start < 0) ? 0 : *y_start;
+    int ye = (*y_end > h) ? h : *y_end;
+    if (ys >= ye) {
+        return 0;
+    }
+    *y_start = ys;
+    *y_end = ye;
+    return 1;
+}
+
+static inline void handle_copy_border_band(const uint8_t *src, uint8_t *dst,
+                                           size_t stride, int h,
+                                           int y_start, int y_end) {
+    if (y_start == 0) {
+        memcpy(dst, src, stride);
+    }
+    if (y_end == h) {
+        size_t bot = (size_t)(h - 1) * stride;
+        memcpy(dst + bot, src + bot, stride);
     }
 }
 
-void ref_sobel(const uint8_t *src, uint8_t *dst, int w, int h) {
-    if (!src || !dst || w <= 0 || h <= 0) {
+void ref_invert(const uint8_t *src, uint8_t *dst,
+                int w, int h, int y_start, int y_end) {
+    if (!src || !dst || !clamp_band(w, h, &y_start, &y_end)) {
         return;
     }
     size_t stride = (size_t)w;
-    size_t total = stride * (size_t)h;
+    size_t off = (size_t)y_start * stride;
+    size_t count = (size_t)(y_end - y_start) * stride;
+    for (size_t i = 0; i < count; i++) {
+        dst[off + i] = (uint8_t)(255 - src[off + i]);
+    }
+}
 
-    /* Zero border policy: no valid 3x3 gradient on perimeter or sub-3x3 images */
+void ref_sobel(const uint8_t *src, uint8_t *dst,
+               int w, int h, int y_start, int y_end) {
+    if (!src || !dst || !clamp_band(w, h, &y_start, &y_end)) {
+        return;
+    }
+    size_t stride = (size_t)w;
+
+    /* Zero border policy: no valid 3x3 gradient on global perimeter or sub-3x3 */
     if (w < 3 || h < 3) {
-        memset(dst, 0, total);
+        memset(dst + (size_t)y_start * stride, 0,
+               (size_t)(y_end - y_start) * stride);
         return;
     }
 
-    memset(dst, 0, stride);
-    memset(dst + (size_t)(h - 1) * stride, 0, stride);
+    if (y_start == 0) {
+        memset(dst, 0, stride);
+    }
+    if (y_end == h) {
+        memset(dst + (size_t)(h - 1) * stride, 0, stride);
+    }
 
-    for (int y = 1; y < h - 1; y++) {
+    int y_in_start = (y_start > 1) ? y_start : 1;
+    int y_in_end = (y_end < h - 1) ? y_end : (h - 1);
+    for (int y = y_in_start; y < y_in_end; y++) {
         const uint8_t *r0 = src + (size_t)(y - 1) * stride;
         const uint8_t *r1 = src + (size_t)y * stride;
         const uint8_t *r2 = src + (size_t)(y + 1) * stride;
@@ -66,23 +102,25 @@ void ref_sobel(const uint8_t *src, uint8_t *dst, int w, int h) {
     }
 }
 
-void ref_gauss(const uint8_t *src, uint8_t *dst, int w, int h) {
-    if (!src || !dst || w <= 0 || h <= 0) {
+void ref_gauss(const uint8_t *src, uint8_t *dst,
+               int w, int h, int y_start, int y_end) {
+    if (!src || !dst || !clamp_band(w, h, &y_start, &y_end)) {
         return;
     }
     size_t stride = (size_t)w;
-    size_t total = stride * (size_t)h;
 
-    /* Copy border policy: preserve original boundary pixels */
+    /* Copy border policy: preserve global boundary pixels */
     if (w < 3 || h < 3) {
-        memcpy(dst, src, total);
+        size_t off = (size_t)y_start * stride;
+        memcpy(dst + off, src + off, (size_t)(y_end - y_start) * stride);
         return;
     }
 
-    memcpy(dst, src, stride);
-    memcpy(dst + (size_t)(h - 1) * stride, src + (size_t)(h - 1) * stride, stride);
+    handle_copy_border_band(src, dst, stride, h, y_start, y_end);
 
-    for (int y = 1; y < h - 1; y++) {
+    int y_in_start = (y_start > 1) ? y_start : 1;
+    int y_in_end = (y_end < h - 1) ? y_end : (h - 1);
+    for (int y = y_in_start; y < y_in_end; y++) {
         const uint8_t *r0 = src + (size_t)(y - 1) * stride;
         const uint8_t *r1 = src + (size_t)y * stride;
         const uint8_t *r2 = src + (size_t)(y + 1) * stride;
@@ -100,23 +138,25 @@ void ref_gauss(const uint8_t *src, uint8_t *dst, int w, int h) {
     }
 }
 
-void ref_sharpen(const uint8_t *src, uint8_t *dst, int w, int h) {
-    if (!src || !dst || w <= 0 || h <= 0) {
+void ref_sharpen(const uint8_t *src, uint8_t *dst,
+                 int w, int h, int y_start, int y_end) {
+    if (!src || !dst || !clamp_band(w, h, &y_start, &y_end)) {
         return;
     }
     size_t stride = (size_t)w;
-    size_t total = stride * (size_t)h;
 
-    /* Copy border policy: preserve original boundary pixels */
+    /* Copy border policy: preserve global boundary pixels */
     if (w < 3 || h < 3) {
-        memcpy(dst, src, total);
+        size_t off = (size_t)y_start * stride;
+        memcpy(dst + off, src + off, (size_t)(y_end - y_start) * stride);
         return;
     }
 
-    memcpy(dst, src, stride);
-    memcpy(dst + (size_t)(h - 1) * stride, src + (size_t)(h - 1) * stride, stride);
+    handle_copy_border_band(src, dst, stride, h, y_start, y_end);
 
-    for (int y = 1; y < h - 1; y++) {
+    int y_in_start = (y_start > 1) ? y_start : 1;
+    int y_in_end = (y_end < h - 1) ? y_end : (h - 1);
+    for (int y = y_in_start; y < y_in_end; y++) {
         const uint8_t *r0 = src + (size_t)(y - 1) * stride;
         const uint8_t *r1 = src + (size_t)y * stride;
         const uint8_t *r2 = src + (size_t)(y + 1) * stride;
@@ -132,15 +172,18 @@ void ref_sharpen(const uint8_t *src, uint8_t *dst, int w, int h) {
     }
 }
 
-void ref_bc(const uint8_t *src, uint8_t *dst, int w, int h,
+void ref_bc(const uint8_t *src, uint8_t *dst,
+            int w, int h, int y_start, int y_end,
             int brightness, int contrast_pct) {
-    if (!src || !dst || w <= 0 || h <= 0) {
+    if (!src || !dst || !clamp_band(w, h, &y_start, &y_end)) {
         return;
     }
-    size_t total = (size_t)w * (size_t)h;
-    for (size_t i = 0; i < total; i++) {
-        int centered = (int)src[i] - 128;
+    size_t stride = (size_t)w;
+    size_t off = (size_t)y_start * stride;
+    size_t count = (size_t)(y_end - y_start) * stride;
+    for (size_t i = 0; i < count; i++) {
+        int centered = (int)src[off + i] - 128;
         int val = (centered * contrast_pct) / 100 + 128 + brightness;
-        dst[i] = clamp_u8(val);
+        dst[off + i] = clamp_u8(val);
     }
 }
