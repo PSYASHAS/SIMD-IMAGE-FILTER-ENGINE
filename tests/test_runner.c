@@ -3,6 +3,7 @@
 #include "filters.h"
 #include "mt.h"
 #include "pgm.h"
+#include "pipeline.h"
 #include "ref_filters.h"
 
 #include <limits.h>
@@ -943,7 +944,142 @@ int main(int argc, char **argv) {
             failures++;
         }
 
-        printf("Note: All 5 filters verified across Scalar 1T, SIMD 1T, MIMD MT & Hybrid MT modes.\n");
+        /* Phase 13 Checkpoint: Sequential ping-pong pipeline == manual filter chaining */
+        printf("[TEST] phase13_pipeline (presets, parser, ping-pong vs manual chain)... ");
+        int pipe_fail = 0;
+        FilterPipeline p_chk;
+        if (pipeline_parse("", 20, 120, &p_chk) == 0) pipe_fail++;
+        if (pipeline_parse(NULL, 20, 120, &p_chk) == 0) pipe_fail++;
+        if (pipeline_parse("gauss,", 20, 120, &p_chk) == 0) pipe_fail++;
+        if (pipeline_parse("unknown_filter", 20, 120, &p_chk) == 0) pipe_fail++;
+        if (pipeline_parse("gauss,bc,sharpen", 20, 120, &p_chk) != 0 || p_chk.count != 3 ||
+            p_chk.stages[0].filter != FILTER_GAUSSIAN ||
+            p_chk.stages[1].filter != FILTER_BRIGHTNESS_CONTRAST ||
+            p_chk.stages[2].filter != FILTER_SHARPEN) {
+            pipe_fail++;
+        }
+        if (pipeline_parse("photo-enhance", 15, 125, &p_chk) != 0 || p_chk.count != 4 ||
+            p_chk.stages[0].filter != FILTER_GAUSSIAN ||
+            p_chk.stages[1].filter != FILTER_BRIGHTNESS_CONTRAST ||
+            p_chk.stages[1].brightness != 15 || p_chk.stages[1].contrast_pct != 100 ||
+            p_chk.stages[2].brightness != 0  || p_chk.stages[2].contrast_pct != 125 ||
+            p_chk.stages[3].filter != FILTER_SHARPEN) {
+            pipe_fail++;
+        }
+        /* Reject > PIPELINE_MAX_STAGES stages */
+        if (pipeline_parse("invert,invert,invert,invert,invert,invert,invert,invert,"
+                           "invert,invert,invert,invert,invert,invert,invert,invert,invert",
+                           0, 100, &p_chk) == 0) {
+            pipe_fail++;
+        }
+
+        const char *pipe_specs[4] = {
+            "invert",
+            "gauss,bc,sharpen",
+            "photo-enhance",
+            "invert,sobel,gauss,sharpen,bc"
+        };
+        const char *pipe_imgs[5] = {
+            "tests/images/odd_17x13.pgm",
+            "tests/images/odd_31x19.pgm",
+            "tests/images/tiny_1x1.pgm",
+            "tests/images/tiny_3x3.pgm",
+            "tests/images/photo_real_512x512.pgm"
+        };
+
+        mt_set_small_threshold(0);
+        for (size_t im = 0; im < 5; im++) {
+            PGMImage *src = pgm_load(pipe_imgs[im]);
+            if (!src) {
+                pipe_fail++;
+                continue;
+            }
+            int w = src->width, h = src->height;
+            size_t total = (size_t)w * (size_t)h;
+            PGMImage *src_copy = pgm_create(w, h, 255);
+            PGMImage *man_a = pgm_create(w, h, 255);
+            PGMImage *man_b = pgm_create(w, h, 255);
+            PGMImage *pipe_out = pgm_create(w, h, 255);
+            PGMImage *pipe_tmp = pgm_create(w, h, 255);
+            if (!src_copy || !man_a || !man_b || !pipe_out || !pipe_tmp) {
+                pgm_free(src);
+                pgm_free(src_copy);
+                pgm_free(man_a);
+                pgm_free(man_b);
+                pgm_free(pipe_out);
+                pgm_free(pipe_tmp);
+                pipe_fail++;
+                continue;
+            }
+            memcpy(src_copy->data, src->data, total);
+
+            for (size_t sp = 0; sp < 4; sp++) {
+                FilterPipeline pipe;
+                if (pipeline_parse(pipe_specs[sp], 15, 120, &pipe) != 0) {
+                    pipe_fail++;
+                    continue;
+                }
+
+                /* Manual stage-by-stage chaining via plain C references */
+                memcpy(man_a->data, src->data, total);
+                for (int s = 0; s < pipe.count; s++) {
+                    run_c_reference_band(pipe.stages[s].filter,
+                                         man_a->data, man_b->data,
+                                         w, h, 0, h,
+                                         pipe.stages[s].brightness,
+                                         pipe.stages[s].contrast_pct);
+                    memcpy(man_a->data, man_b->data, total);
+                }
+
+                /* Verify ping-pong pipeline under Scalar 1T, SIMD 1T, MIMD 4T, Hybrid 5T */
+                const SimdTier p_tiers[4] = {SIMD_TIER_SCALAR, SIMD_TIER_SSE2, SIMD_TIER_SCALAR, SIMD_TIER_AUTO};
+                const int p_nth[4]        = {1, 1, 4, 5};
+                for (int mode = 0; mode < 4; mode++) {
+                    filter_dispatch_init(p_tiers[mode]);
+                    memset(pipe_out->data, 0xAA, total);
+                    memset(pipe_tmp->data, 0x55, total);
+                    if (pipeline_execute_buffers(&pipe, src->data, pipe_out->data,
+                                                 pipe_tmp->data, w, h, p_nth[mode]) != 0) {
+                        pipe_fail++;
+                    }
+                    if (verify_exact("pipeline_vs_manual", pipe_out, man_a) != 0) {
+                        pipe_fail++;
+                    }
+                }
+
+                /* Also verify pipeline_run_bench convenience wrapper */
+                filter_dispatch_init(SIMD_TIER_AUTO);
+                memset(pipe_out->data, 0xAA, total);
+                if (pipeline_run_bench(&pipe, src, pipe_out, 3, 2) < 0.0 ||
+                    verify_exact("pipeline_bench_vs_manual", pipe_out, man_a) != 0) {
+                    pipe_fail++;
+                }
+            }
+
+            /* Ensure read-only src was never mutated */
+            if (verify_exact("pipeline_src_immutable", src, src_copy) != 0) {
+                pipe_fail++;
+            }
+
+            pgm_free(src);
+            pgm_free(src_copy);
+            pgm_free(man_a);
+            pgm_free(man_b);
+            pgm_free(pipe_out);
+            pgm_free(pipe_tmp);
+        }
+
+        mt_set_small_threshold(MT_DEFAULT_THRESHOLD);
+        filter_dispatch_init(SIMD_TIER_AUTO);
+        mt_pool_shutdown();
+        if (pipe_fail == 0) {
+            printf("PASS\n");
+        } else {
+            printf("FAIL (%d check(s))\n", pipe_fail);
+            failures++;
+        }
+
+        printf("Note: All 5 filters verified across Scalar 1T, SIMD 1T, MIMD MT, Hybrid MT & Pipelines.\n");
     }
 
     printf("=== Summary: %zu/%zu image suites %s ===\n",

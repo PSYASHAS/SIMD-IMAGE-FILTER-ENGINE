@@ -2,6 +2,7 @@
 #include "filters.h"
 #include "mt.h"
 #include "pgm.h"
+#include "pipeline.h"
 #include "ref_filters.h"
 
 #include <ctype.h>
@@ -162,6 +163,7 @@ static void print_menu(RunSelection sel, const char *input_path) {
     printf("7. Benchmark All Filters\n");
     printf("8. Toggle Execution Mode   (Dispatch / Scalar / SSE2 / AVX2 / Compare)\n");
     printf("9. Change Input PGM Path\n");
+    printf("10. Run Filter Pipeline    (-> output/pipeline.pgm)\n");
     printf("0. Exit\n");
     printf("==============================================\n");
 }
@@ -170,6 +172,7 @@ static void print_usage(const char *prog) {
     printf("Usage:\n");
     printf("  %s                          Interactive menu mode\n", prog);
     printf("  %s -i <in.pgm> -f <1..5> [-o <out.pgm>] [--threads N] [--force scalar|sse2|avx2|auto] [-m hybrid|mimd|dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
+    printf("  %s --pipeline <stages|photo-enhance> -i <in.pgm> [-o <out.pgm>] [--threads N] [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --apply-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-m hybrid|mimd|dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-csv <out.csv> [--threads N] [--force scalar|sse2|avx2|auto] [-i <tile.pgm>] [-n runs] [-w warmup] [-b delta] [-c pct]\n", prog);
@@ -340,6 +343,49 @@ static int run_copy_roundtrip(const char *input_path, const char *output_path) {
     return 0;
 }
 
+static int run_pipeline_once(const char *input_path, const char *output_path,
+                             const FilterPipeline *pipeline, int nthreads,
+                             int iters) {
+    PGMImage *src = pgm_load(input_path);
+    if (!src) {
+        return 1;
+    }
+    PGMImage *dst = pgm_create(src->width, src->height, src->maxval);
+    if (!dst) {
+        fprintf(stderr, "Failed to allocate destination buffer\n");
+        pgm_free(src);
+        return 1;
+    }
+
+    printf("Input: %s (%d x %d)\n", input_path, src->width, src->height);
+    pipeline_print_summary(pipeline);
+
+    double ms = pipeline_run_bench(pipeline, src, dst, nthreads, iters);
+    if (ms < 0.0) {
+        fprintf(stderr, "Pipeline execution failed\n");
+        pgm_free(dst);
+        pgm_free(src);
+        return 1;
+    }
+
+    double mp = ((double)src->width * (double)src->height) / 1e6;
+    double mp_s = (ms > 0.0) ? (mp / (ms / 1000.0)) : 0.0;
+    printf("Dispatch: %s | Threads: %d\n", g_filter_dispatch.active_name, nthreads);
+    printf("Pipeline time: %.4f ms (%.2f MP/s)\n", ms, mp_s);
+
+    if (pgm_save(output_path, dst) != 0) {
+        pgm_free(dst);
+        pgm_free(src);
+        return 1;
+    }
+    printf("Processing completed.\n");
+    printf("Output: %s\n", output_path);
+
+    pgm_free(dst);
+    pgm_free(src);
+    return 0;
+}
+
 static int run_interactive(void) {
     char input_path[512] = "tests/images/photo_real_512x512.pgm";
     char line[512];
@@ -350,12 +396,12 @@ static int run_interactive(void) {
     for (;;) {
         int choice = -1;
         print_menu(sel, input_path);
-        printf("Select option [0-9]: ");
+        printf("Select option [0-10]: ");
         if (!read_line_trimmed(line, sizeof(line))) {
             return 0; /* clean exit on EOF */
         }
-        if (parse_int_strict(line, 0, 9, &choice) != 0) {
-            fprintf(stderr, "Invalid selection '%s' (enter 0..9).\n", line);
+        if (parse_int_strict(line, 0, 10, &choice) != 0) {
+            fprintf(stderr, "Invalid selection '%s' (enter 0..10).\n", line);
             continue;
         }
         if (choice == 0) {
@@ -383,7 +429,7 @@ static int run_interactive(void) {
             continue;
         }
 
-        if (choice == FILTER_BRIGHTNESS_CONTRAST || choice == 6 || choice == 7) {
+        if (choice == FILTER_BRIGHTNESS_CONTRAST || choice == 6 || choice == 7 || choice == 10) {
             printf("Brightness delta [-255..255, default: %d]: ", brightness);
             if (!read_line_trimmed(line, sizeof(line))) {
                 return 0;
@@ -401,6 +447,23 @@ static int run_interactive(void) {
                 fprintf(stderr, "Invalid contrast percentage.\n");
                 continue;
             }
+        }
+
+        if (choice == 10) {
+            FilterPipeline pipe;
+            printf("Stages (Enter for photo-enhance preset, or e.g. gauss,bc,sharpen): ");
+            if (!read_line_trimmed(line, sizeof(line))) {
+                return 0;
+            }
+            const char *spec = (line[0] == '\0') ? "photo-enhance" : line;
+            if (pipeline_parse(spec, brightness, contrast_pct, &pipe) != 0) {
+                fprintf(stderr, "Invalid pipeline '%s'. Valid stages: invert, sobel, gauss, sharpen, bc, brightness, contrast, photo-enhance.\n", spec);
+                continue;
+            }
+            int nt = (sel == RUN_SCALAR || sel == RUN_SIMD || sel == RUN_AVX2 || sel == RUN_DISPATCH)
+                     ? 1 : mt_get_default_threads();
+            run_pipeline_once(input_path, "output/pipeline.pgm", &pipe, nt, 50);
+            continue;
         }
 
         if (choice == 6) {
@@ -433,6 +496,7 @@ int main(int argc, char **argv) {
     const char *input_path = NULL;
     const char *output_path = NULL;
     const char *bench_csv_path = NULL;
+    const char *pipeline_spec = NULL;
     int filter_id = 1;
     RunSelection sel = RUN_MT;
     SimdTier force_tier = SIMD_TIER_AUTO;
@@ -458,6 +522,8 @@ int main(int argc, char **argv) {
             bench_all = 1;
         } else if (strcmp(argv[i], "--bench-align") == 0) {
             bench_align = 1;
+        } else if ((strcmp(argv[i], "--pipeline") == 0 || strcmp(argv[i], "--preset") == 0) && i + 1 < argc) {
+            pipeline_spec = argv[++i];
         } else if (strcmp(argv[i], "--bench-csv") == 0 && i + 1 < argc) {
             bench_csv_path = argv[++i];
         } else if ((strcmp(argv[i], "-w") == 0 || strcmp(argv[i], "--warmup") == 0) && i + 1 < argc) {
@@ -544,6 +610,31 @@ int main(int argc, char **argv) {
             output_path = "output/copy.pgm";
         }
         return run_copy_roundtrip(input_path, output_path);
+    }
+
+    if (pipeline_spec) {
+        if (!input_path) {
+            print_usage(argv[0]);
+            return 1;
+        }
+        FilterPipeline pipe;
+        if (pipeline_parse(pipeline_spec, brightness, contrast_pct, &pipe) != 0) {
+            fprintf(stderr, "Invalid --pipeline spec '%s'\n", pipeline_spec);
+            return 1;
+        }
+        if (sel == RUN_SCALAR)      filter_dispatch_init(SIMD_TIER_SCALAR);
+        else if (sel == RUN_SIMD)   filter_dispatch_init(SIMD_TIER_SSE2);
+        else if (sel == RUN_AVX2)   filter_dispatch_init(SIMD_TIER_AVX2);
+        int nt = (sel == RUN_SCALAR || sel == RUN_SIMD || sel == RUN_AVX2 || sel == RUN_DISPATCH)
+                 ? 1 : mt_get_default_threads();
+        if (requested_threads > 0) {
+            nt = requested_threads;
+        }
+        if (!output_path) {
+            output_path = "output/pipeline.pgm";
+        }
+        print_dispatch_banner();
+        return run_pipeline_once(input_path, output_path, &pipe, nt, iters);
     }
 
     if (bench_csv_path) {
