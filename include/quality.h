@@ -2,6 +2,7 @@
 #define QUALITY_H
 
 #include "pgm.h"
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -31,6 +32,9 @@ void quality_print_metrics(const char *label, const QualityMetrics *m);
  * (dark, bright, low-contrast, blurred, noisy, noisy+dark, clean) showing
  * Before vs After --auto PSNR & SSIM, plus Scalar/SIMD/AVX2/Fused equivalence. */
 int quality_run_suite(const char *clean_path, int nthreads);
+
+/* Append Phase 17 quality & equivalence rows in Phase 18 unified CSV format. */
+int quality_write_phase18_rows(const char *clean_path, int nthreads, FILE *csv);
 
 #ifdef __cplusplus
 }

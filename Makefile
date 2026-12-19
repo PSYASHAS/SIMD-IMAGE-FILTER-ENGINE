@@ -41,7 +41,7 @@ ASM_OBJS   := $(patsubst src/%.asm,$(BUILD_DIR)/%.asm.o,$(ASM_SRCS))
 MAIN_OBJ   := $(BUILD_DIR)/main.o
 TEST_OBJ   := $(BUILD_DIR)/test_runner.o
 
-.PHONY: all debug tsan test bench clean help
+.PHONY: all debug tsan test bench bench-phase18 clean help
 
 all: $(TARGET)
 
@@ -99,6 +99,10 @@ test: $(TARGET) $(TEST_BIN)
 bench: $(TARGET)
 	$(MKDIR_P) benchmarks
 	./$(TARGET) --bench-csv benchmarks/benchmark_results.csv -n 25
+
+bench-phase18: $(TARGET)
+	$(MKDIR_P) benchmarks
+	./$(TARGET) --bench-phase18 benchmarks/phase18_extended.csv -w 5 -n 25
 
 clean:
 	$(RM_RF) $(BUILD_DIR) $(TARGET) $(TEST_BIN) output/_test_*.pgm

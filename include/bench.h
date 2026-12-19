@@ -58,6 +58,20 @@ int bench_phase7_suite(const char *base_pgm_path,
                        int brightness, int contrast_pct,
                        int warmup_runs, int timed_runs);
 
+/**
+ * Run Phase 18 extended benchmark dashboard and export one unified CSV:
+ *   - 5 modes (scalar, sse2, avx2, mimd, hybrid) x 5 filters x (512^2, 2048^2, 4096^2)
+ *   - Thread scalability (1, 2, 4, 8, ..., cores) with ideal linear speedup & CPU util
+ *   - Small-image MT crossover sweep (32^2 .. 1024^2, guard disabled during sweep)
+ *   - Pipeline fused vs unfused timing & memory R/W passes
+ *   - Phase 17 PSNR/SSIM before/after & implementation equivalence rows
+ * Uses CLOCK_MONOTONIC for wall time and CLOCK_PROCESS_CPUTIME_ID for CPU time.
+ */
+int bench_phase18_suite(const char *base_pgm_path,
+                        const char *csv_path,
+                        int brightness, int contrast_pct,
+                        int warmup_runs, int timed_runs);
+
 #ifdef __cplusplus
 }
 #endif

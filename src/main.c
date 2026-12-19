@@ -186,6 +186,7 @@ static void print_usage(const char *prog) {
     printf("  %s --apply-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-m hybrid|mimd|dispatch|scalar|simd|avx2|both|ref] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-all -i <in.pgm> [--threads N] [--force scalar|sse2|avx2|auto] [-n iters] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-csv <out.csv> [--threads N] [--force scalar|sse2|avx2|auto] [-i <tile.pgm>] [-n runs] [-w warmup] [-b delta] [-c pct]\n", prog);
+    printf("  %s --bench-phase18 <out.csv> [-i <tile.pgm>] [-n runs] [-w warmup] [-b delta] [-c pct]\n", prog);
     printf("  %s --bench-align [-n iters]\n", prog);
     printf("  %s --copy -i <in.pgm> -o <out.pgm>\n", prog);
 }
@@ -641,6 +642,7 @@ int main(int argc, char **argv) {
     const char *input_path = NULL;
     const char *output_path = NULL;
     const char *bench_csv_path = NULL;
+    const char *bench_phase18_path = NULL;
     const char *pipeline_spec = NULL;
     const char *psnr_ref_path = NULL;
     const char *psnr_test_path = NULL;
@@ -691,6 +693,8 @@ int main(int argc, char **argv) {
             pipeline_spec = argv[++i];
         } else if (strcmp(argv[i], "--bench-csv") == 0 && i + 1 < argc) {
             bench_csv_path = argv[++i];
+        } else if (strcmp(argv[i], "--bench-phase18") == 0 && i + 1 < argc) {
+            bench_phase18_path = argv[++i];
         } else if ((strcmp(argv[i], "-w") == 0 || strcmp(argv[i], "--warmup") == 0) && i + 1 < argc) {
             if (parse_int_strict(argv[++i], 0, 1000, &warmup) != 0) {
                 fprintf(stderr, "Invalid warmup count '%s'\n", argv[i]);
@@ -863,6 +867,13 @@ int main(int argc, char **argv) {
         }
         print_dispatch_banner();
         return run_pipeline_once(input_path, output_path, &pipe, nt, iters, fuse, compare_fuse);
+    }
+
+    if (bench_phase18_path) {
+        print_dispatch_banner();
+        const char *tile = input_path ? input_path : "tests/images/photo_real_512x512.pgm";
+        return (bench_phase18_suite(tile, bench_phase18_path,
+                                    brightness, contrast_pct, warmup, iters) == 0) ? 0 : 1;
     }
 
     if (bench_csv_path) {

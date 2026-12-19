@@ -178,7 +178,8 @@ static void add_det_noise(const PGMImage *src, PGMImage *dst, int amp) {
 }
 
 static int run_quality_case(const char *name, const PGMImage *clean,
-                            const PGMImage *degraded, int nthreads) {
+                            const PGMImage *degraded, int nthreads,
+                            FILE *csv, int quiet) {
     PGMImage *enhanced = pgm_create(clean->width, clean->height, 255);
     if (!enhanced) {
         return -1;
@@ -190,27 +191,57 @@ static int run_quality_case(const char *name, const PGMImage *clean,
     adaptive_run(degraded, enhanced, nthreads, 1, &dec, NULL);
     quality_compare(clean, enhanced, &after);
 
-    char b_psnr[24], a_psnr[24], d_psnr[24];
-    fmt_psnr(before.psnr_db, b_psnr, sizeof(b_psnr));
-    fmt_psnr(after.psnr_db, a_psnr, sizeof(a_psnr));
-    if (isinf(before.psnr_db) && isinf(after.psnr_db)) {
-        snprintf(d_psnr, sizeof(d_psnr), "0.00 dB");
-    } else if (isinf(after.psnr_db)) {
-        snprintf(d_psnr, sizeof(d_psnr), "+inf");
-    } else {
-        snprintf(d_psnr, sizeof(d_psnr), "%+.2f dB", after.psnr_db - before.psnr_db);
+    const char *stage = (dec.pipeline.count == 0) ? "passthrough" : dec.pipeline.stages[0].label;
+
+    if (!quiet) {
+        char b_psnr[24], a_psnr[24], d_psnr[24];
+        fmt_psnr(before.psnr_db, b_psnr, sizeof(b_psnr));
+        fmt_psnr(after.psnr_db, a_psnr, sizeof(a_psnr));
+        if (isinf(before.psnr_db) && isinf(after.psnr_db)) {
+            snprintf(d_psnr, sizeof(d_psnr), "0.00 dB");
+        } else if (isinf(after.psnr_db)) {
+            snprintf(d_psnr, sizeof(d_psnr), "+inf");
+        } else {
+            snprintf(d_psnr, sizeof(d_psnr), "%+.2f dB", after.psnr_db - before.psnr_db);
+        }
+
+        printf("%-18s | %9s | %9s | %8s | %6.4f | %6.4f | %+6.4f | %s\n",
+               name, b_psnr, a_psnr, d_psnr,
+               before.ssim, after.ssim, after.ssim - before.ssim, stage);
     }
 
-    printf("%-18s | %9s | %9s | %8s | %6.4f | %6.4f | %+6.4f | %s\n",
-           name, b_psnr, a_psnr, d_psnr,
-           before.ssim, after.ssim, after.ssim - before.ssim,
-           dec.pipeline.count == 0 ? "passthrough" : dec.pipeline.stages[0].label);
+    if (csv) {
+        size_t px = (size_t)clean->width * (size_t)clean->height;
+        fprintf(csv, "quality,%dx%d,%d,%d,%zu,%s,auto,%d,,,,,,,,,",
+                clean->width, clean->height, clean->width, clean->height, px,
+                name, nthreads);
+        if (isinf(before.psnr_db)) fprintf(csv, "inf,");
+        else fprintf(csv, "%.4f,", before.psnr_db);
+        if (isinf(after.psnr_db)) fprintf(csv, "inf,");
+        else fprintf(csv, "%.4f,", after.psnr_db);
+        fprintf(csv, "%.4f,%.4f,0,%s\n", before.ssim, after.ssim, stage);
+    }
 
     pgm_free(enhanced);
     return 0;
 }
 
-int quality_run_suite(const char *clean_path, int nthreads) {
+static void write_equiv_row(FILE *csv, int w, int h, const char *label,
+                            const QualityMetrics *qm) {
+    if (!csv || !qm) {
+        return;
+    }
+    size_t px = (size_t)w * (size_t)h;
+    fprintf(csv, "equivalence,%dx%d,%d,%d,%zu,%s,compare,1,,,,,,,,,",
+            w, h, w, h, px, label);
+    if (isinf(qm->psnr_db)) fprintf(csv, "inf,inf,");
+    else fprintf(csv, "%.4f,%.4f,", qm->psnr_db, qm->psnr_db);
+    fprintf(csv, "%.4f,%.4f,%d,mse=%.3f\n",
+            qm->ssim, qm->ssim, qm->is_identical ? 0 : 1, qm->mse);
+}
+
+static int run_quality_suite_impl(const char *clean_path, int nthreads,
+                                  FILE *csv, int quiet) {
     const char *path = clean_path ? clean_path : "tests/images/photo_real_512x512.pgm";
     PGMImage *clean = pgm_load(path);
     if (!clean) {
@@ -232,54 +263,60 @@ int quality_run_suite(const char *clean_path, int nthreads) {
         return -1;
     }
 
-    printf("=== Phase 17 Quality Table: Before vs After --auto (%s, %dx%d, %dT) ===\n",
-           path, w, h, nt);
-    printf("%-18s | %9s | %9s | %8s | %6s | %6s | %7s | %s\n",
-           "Test Case", "PSNR(Pre)", "PSNR(Aft)", "Delta", "SSIM-P", "SSIM-A", "dSSIM", "First Stage");
-    printf("-------------------+-----------+-----------+----------+--------+--------+---------+-----------------------\n");
+    if (!quiet) {
+        printf("=== Phase 17 Quality Table: Before vs After --auto (%s, %dx%d, %dT) ===\n",
+               path, w, h, nt);
+        printf("%-18s | %9s | %9s | %8s | %6s | %6s | %7s | %s\n",
+               "Test Case", "PSNR(Pre)", "PSNR(Aft)", "Delta", "SSIM-P", "SSIM-A", "dSSIM", "First Stage");
+        printf("-------------------+-----------+-----------+----------+--------+--------+---------+-----------------------\n");
+    }
 
     /* 1. Clean (unmodified) */
-    run_quality_case("Clean (original)", clean, clean, nt);
+    run_quality_case("Clean (original)", clean, clean, nt, csv, quiet);
 
     /* 2. Dark (-65, unclipped midtones) */
     ref_bc(clean->data, deg->data, w, h, 0, h, -65, 100);
-    run_quality_case("Dark (-65)", clean, deg, nt);
+    run_quality_case("Dark (-65)", clean, deg, nt, csv, quiet);
 
     /* 3. Bright (+90, pushes mean above ADAPTIVE_BRIGHT_MEAN_THRESH=162) */
     ref_bc(clean->data, deg->data, w, h, 0, h, +90, 100);
-    run_quality_case("Bright (+90)", clean, deg, nt);
+    run_quality_case("Bright (+90)", clean, deg, nt, csv, quiet);
 
     /* 4. Low contrast (+40, 45%) */
     ref_bc(clean->data, deg->data, w, h, 0, h, +40, 45);
-    run_quality_case("LowContrast (45%)", clean, deg, nt);
+    run_quality_case("LowContrast (45%)", clean, deg, nt, csv, quiet);
 
     /* 5. Blurred (Gaussian) */
     ref_gauss(clean->data, deg->data, w, h, 0, h);
-    run_quality_case("Blurred (Gauss)", clean, deg, nt);
+    run_quality_case("Blurred (Gauss)", clean, deg, nt, csv, quiet);
 
     /* 6. Noisy (+/- 28 deterministic noise) */
     add_det_noise(clean, deg, 28);
-    run_quality_case("Noisy (+/-28)", clean, deg, nt);
+    run_quality_case("Noisy (+/-28)", clean, deg, nt, csv, quiet);
 
     /* 7. Noisy (+/-35) + Dark (-65) */
     add_det_noise(clean, tmp, 35);
     ref_bc(tmp->data, deg->data, w, h, 0, h, -65, 100);
-    run_quality_case("Noisy+Dark", clean, deg, nt);
+    run_quality_case("Noisy+Dark", clean, deg, nt, csv, quiet);
 
     /* Part 2: PSNR/SSIM equivalence across Scalar, SSE2, AVX2, and Fused vs Unfused */
-    printf("\n=== Implementation Equivalence Check (PSNR / SSIM) ===\n");
+    if (!quiet) {
+        printf("\n=== Implementation Equivalence Check (PSNR / SSIM) ===\n");
+    }
     QualityMetrics qm;
     SimdTier saved = g_filter_dispatch.is_forced ? g_filter_dispatch.active_tier : SIMD_TIER_AUTO;
 
     sobel_scalar(clean->data, out_s->data, w, h, 0, h);
     sobel_simd(clean->data, out_v->data, w, h, 0, h);
     quality_compare(out_s, out_v, &qm);
-    quality_print_metrics("Sobel Scalar vs SSE2", &qm);
+    if (!quiet) quality_print_metrics("Sobel Scalar vs SSE2", &qm);
+    write_equiv_row(csv, w, h, "Sobel Scalar vs SSE2", &qm);
 
     if (cpu_supports_avx2()) {
         sobel_avx2(clean->data, out_v->data, w, h, 0, h);
         quality_compare(out_s, out_v, &qm);
-        quality_print_metrics("Sobel Scalar vs AVX2", &qm);
+        if (!quiet) quality_print_metrics("Sobel Scalar vs AVX2", &qm);
+        write_equiv_row(csv, w, h, "Sobel Scalar vs AVX2", &qm);
     }
 
     FilterPipeline pe;
@@ -288,7 +325,8 @@ int quality_run_suite(const char *clean_path, int nthreads) {
     pipeline_execute_mode(&pe, clean->data, out_s->data, tmp->data, w, h, nt, 0, NULL);
     pipeline_execute_mode(&pe, clean->data, out_v->data, tmp->data, w, h, nt, 1, NULL);
     quality_compare(out_s, out_v, &qm);
-    quality_print_metrics("Unfused vs Fused (PE)", &qm);
+    if (!quiet) quality_print_metrics("Unfused vs Fused (PE)", &qm);
+    write_equiv_row(csv, w, h, "Unfused vs Fused (PE)", &qm);
 
     filter_dispatch_init(saved);
     pgm_free(clean);
@@ -297,4 +335,12 @@ int quality_run_suite(const char *clean_path, int nthreads) {
     pgm_free(out_s);
     pgm_free(out_v);
     return 0;
+}
+
+int quality_run_suite(const char *clean_path, int nthreads) {
+    return run_quality_suite_impl(clean_path, nthreads, NULL, 0);
+}
+
+int quality_write_phase18_rows(const char *clean_path, int nthreads, FILE *csv) {
+    return run_quality_suite_impl(clean_path, nthreads, csv, 1);
 }
