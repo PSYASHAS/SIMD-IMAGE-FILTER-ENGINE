@@ -154,6 +154,7 @@ Byte-identical PGM I/O copy check & C reference output:
 - Unified dataset: [benchmarks/phase18_extended.csv](benchmarks/phase18_extended.csv) (194 rows covering `modes`, `scalability`, `crossover`, `pipeline`, `quality`, and `equivalence`).
 - Charts: [Modes & Speedup](benchmarks/phase18_modes_speedup.png) | [Throughput (MP/s)](benchmarks/phase18_throughput.png) | [Scalability & CPU Util](benchmarks/phase18_scalability.png) | [Small-Image Crossover](benchmarks/phase18_crossover.png) | [Pipeline & Quality](benchmarks/phase18_pipeline_quality.png).
 - Peak `512²` cache-resident throughput: **41,577 MP/s** (`0.006 ms`, **144.5x**) on Inversion AVX2 (1T).
+- Tuned MT small-image guard: `MT_DEFAULT_THRESHOLD = 1024×1024` (`1,048,576 px`), matching the measured AVX2 vs 12T crossover (`Sobel 0.98x`).
 - DRAM-bound `4096²` Hybrid (12T AVX2): **9.62x** on Sobel (`43.51 → 4.52 ms`, **3,710 MP/s**); thread scaling flattens at **1.05x–2.00x** vs 1T AVX2 due to shared memory bandwidth (CPU util **544%–690%**).
 - Pipeline fusion `photo-enhance` cuts full-image memory R/W passes from **8 → 2** (**2.36x** faster at `4096²`).
 

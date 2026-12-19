@@ -160,7 +160,7 @@ Unified dataset: [`benchmarks/phase18_extended.csv`](../benchmarks/phase18_exten
 2. **Thread Scalability & Memory-Bandwidth Flattening (`4096×4096`)**:
    - Speedup vs 1T AVX2 **flattens well below the ideal linear curve** because pixel and 3×3 stencil filters have low arithmetic intensity and saturate shared **DRAM memory bandwidth**: `Sobel 1.00x → 1.10x → 1.09x → 1.60x → 2.00x`, `Inversion 1.49x`, `Gaussian 1.37x`, `B/C` & `Sharpening 1.05x` at 12T.
    - Process CPU utilization (`CLOCK_PROCESS_CPUTIME_ID / CLOCK_MONOTONIC`) climbs to **544%–690%** (of 1200% theoretical), confirming active multi-core execution stalling on memory traffic and barrier overhead.
-3. **Small-Image Crossover**: With the Phase 12 guard disabled, 1T AVX2 beats 12T Hybrid up to **`1024×1024` (1,048,576 px)** (`Sobel`: `0.3058 ms` 1T vs `0.3105 ms` 12T = **`0.98x`**).
+3. **Small-Image Crossover & Guard Update**: With the guard disabled during the sweep, 1T AVX2 beats 12T Hybrid up to **`1024×1024` (1,048,576 px)** (`Sobel`: `0.3058 ms` 1T vs `0.3105 ms` 12T = **`0.98x`**). Accordingly, `MT_DEFAULT_THRESHOLD` in `include/mt.h` was updated from the initial `256×256` (`65,536 px`) placeholder to the measured **`1024×1024` (`1,048,576 px`)** crossover so smaller images avoid pthread wake/join overhead.
 4. **Pipeline Fusion (`MaxDiff = 0`)**:
    - `photo-enhance` cuts full-image memory R/W passes from **8 → 2 (4× reduction)**: **2.72x** faster at `512²` (`1.088 → 0.400 ms`), **1.32x** at `2048²`, **2.36x** at `4096²` (`20.013 → 8.488 ms`).
    - `gauss+bc` cuts passes from **4 → 2 (2× reduction)**: **1.71x** at `512²`, **1.45x** at `2048²`, **1.62x** at `4096²`.

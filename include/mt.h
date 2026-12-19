@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #define MT_MAX_THREADS       64
-#define MT_DEFAULT_THRESHOLD (256U * 256U) /* Pixels below this run single-threaded (tuned in Phase 16) */
+#define MT_DEFAULT_THRESHOLD (1024U * 1024U) /* Pixels below this run single-threaded (tuned from Phase 18 crossover) */
 
 /* Return online logical CPU count clamped to [1, MT_MAX_THREADS]. */
 int mt_default_threads(void);

@@ -248,7 +248,8 @@ def plot_crossover(rows, out_path: Path) -> None:
     # Left: MT speedup over 1T SIMD vs image side length
     ax = axes[0]
     ax.axhline(1.0, color="#111827", linestyle="--", linewidth=1.2, label="Break-even (1.0x)")
-    ax.axvline(256, color="#dc2626", linestyle=":", linewidth=1.5, label="Phase 12 guard (256²)")
+    ax.axvline(256, color="#94a3b8", linestyle=":", linewidth=1.3, label="Old guard (256²)")
+    ax.axvline(1024, color="#dc2626", linestyle="--", linewidth=1.5, label="Tuned guard (1024²)")
     for flt in filters:
         ys = [float(lookup[(flt, d, "mt_hybrid")]["speedup_vs_1t"]) for d in dims]
         ax.plot(dims, ys, marker="o", linewidth=2.0, label=flt,
@@ -269,7 +270,8 @@ def plot_crossover(rows, out_path: Path) -> None:
     tm = [float(lookup[(focus_flt, d, "mt_hybrid")]["median_ms"]) for d in dims]
     ax.plot(dims, t1, marker="o", linewidth=2.0, color="#6366f1", label=f"{focus_flt} 1T SIMD")
     ax.plot(dims, tm, marker="s", linewidth=2.0, color="#10b981", label=f"{focus_flt} Hybrid MT")
-    ax.axvline(256, color="#dc2626", linestyle=":", linewidth=1.5, label="Phase 12 guard (256²)")
+    ax.axvline(256, color="#94a3b8", linestyle=":", linewidth=1.3, label="Old guard (256²)")
+    ax.axvline(1024, color="#dc2626", linestyle="--", linewidth=1.5, label="Tuned guard (1024²)")
     ax.set_xscale("log", base=2)
     ax.set_yscale("log")
     ax.set_xticks(dims)

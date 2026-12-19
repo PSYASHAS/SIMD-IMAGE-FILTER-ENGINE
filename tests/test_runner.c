@@ -857,7 +857,7 @@ int main(int argc, char **argv) {
         run_filter_mt(FILTER_GAUSSIAN, &mt_dummy, &mt_dummy, 0, 4, 4);
         if (mt_dummy != 99) mt_fail++;
 
-        /* Verify small-image guard path works on tiny 17x13 (default threshold = 65536 px) */
+        /* Verify small-image guard path works on tiny 17x13 (default threshold = 1048576 px) */
         {
             PGMImage *sm_src = pgm_load("tests/images/odd_17x13.pgm");
             PGMImage *sm_dst = sm_src ? pgm_create(sm_src->width, sm_src->height, 255) : NULL;
