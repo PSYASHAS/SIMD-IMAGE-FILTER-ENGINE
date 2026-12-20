@@ -72,7 +72,9 @@ int adaptive_decide(const ImageStats *stats, AdaptiveDecision *out) {
         }
     }
 
-    /* Stage 2b: Contrast enhancement derived from measured stddev toward ADAPTIVE_TARGET_CONTRAST */
+    /* Stage 2b: Contrast enhancement derived from measured stddev toward ADAPTIVE_TARGET_CONTRAST,
+     * pivoted around the image's expected mean instead of hardcoded 128 so bright low-contrast
+     * images don't blow out highlights and dark low-contrast images don't crush shadows. */
     if (stats->contrast < ADAPTIVE_LOW_CONTRAST_THRESH) {
         double denom = (stats->contrast > 1.0) ? stats->contrast : 1.0;
         int pct = (int)llround((ADAPTIVE_TARGET_CONTRAST / denom) * 100.0);
@@ -81,11 +83,17 @@ int adaptive_decide(const ImageStats *stats, AdaptiveDecision *out) {
         } else if (pct > ADAPTIVE_MAX_CONTRAST_PCT) {
             pct = ADAPTIVE_MAX_CONTRAST_PCT;
         }
+        double pivot = stats->mean + (double)out->brightness_delta;
+        if (pivot < 0.0) pivot = 0.0;
+        else if (pivot > 255.0) pivot = 255.0;
+        int b_pivot = (int)llround((128.0 - pivot) * ((double)(pct - 100) / 100.0));
+        if (b_pivot > 255) b_pivot = 255;
+        else if (b_pivot < -255) b_pivot = -255;
         out->apply_contrast = 1;
         out->contrast_pct = pct;
-        add_stage(&out->pipeline, FILTER_BRIGHTNESS_CONTRAST, 0, pct, "contrast");
-        add_reason(out, "Low contrast detected (stddev=%.2f < %.1f): applying contrast %d%%",
-                   stats->contrast, ADAPTIVE_LOW_CONTRAST_THRESH, pct);
+        add_stage(&out->pipeline, FILTER_BRIGHTNESS_CONTRAST, b_pivot, pct, "contrast");
+        add_reason(out, "Low contrast detected (stddev=%.2f < %.1f): applying contrast %d%% (pivot=%.1f, offset=%+d)",
+                   stats->contrast, ADAPTIVE_LOW_CONTRAST_THRESH, pct, pivot, b_pivot);
     }
 
     /* Stage 3: Sharpen LAST — strictly suppressed when image is noisy */

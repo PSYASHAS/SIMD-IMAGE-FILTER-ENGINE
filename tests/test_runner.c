@@ -1374,10 +1374,11 @@ int main(int argc, char **argv) {
                         ad_fail++;
                     }
 
-                    /* Low-contrast photo -> contrast boost */
+                    /* Low-contrast photo -> contrast boost with mean-preserving pivot offset */
                     ref_bc(src_clean->data, lowc->data, w, h, 0, h, +40, 45);
                     if (adaptive_run(lowc, out_f, 4, 1, &dl, &ps_f) != 0 ||
-                        !dl.apply_contrast || dl.contrast_pct <= 100) {
+                        !dl.apply_contrast || dl.contrast_pct <= 100 ||
+                        dl.pipeline.stages[0].brightness >= 0) {
                         ad_fail++;
                     }
 

@@ -127,12 +127,12 @@ All seven test cases were generated identically to `quality_run_suite()` and pro
 | Clean (original) | inf dB | inf dB | 0.00 dB | 1.0000 | 1.0000 | +0.0000 | `passthrough` | ![Clean](images/auto_clean.png) |
 | Dark (`-65`) | 14.51 dB | 15.12 dB | +0.61 dB | 0.4315 | 0.6663 | +0.2349 | `brightness` (+80) | ![Dark](images/auto_dark.png) |
 | Bright (`+90`) | 9.38 dB | 14.17 dB | +4.79 dB | 0.5852 | 0.6938 | +0.1086 | `brightness` (-38) | ![Bright](images/auto_bright.png) |
-| LowContrast (`45%`) | 10.45 dB | 9.90 dB | -0.55 dB | 0.5551 | 0.4762 | -0.0789 | `contrast` (174% → `sharpen`) | ![Low Contrast](images/auto_lowcontrast.png) |
+| LowContrast (`45%`) | 10.45 dB | 11.49 dB | +1.04 dB | 0.5551 | 0.5014 | -0.0537 | `contrast` (mean-preserving pivot → `sharpen`) | ![Low Contrast](images/auto_lowcontrast.png) |
 | Blurred (Gauss) | 30.94 dB | 31.33 dB | +0.40 dB | 0.9261 | 0.9407 | +0.0146 | `sharpen` | ![Blurred](images/auto_blurred.png) |
 | Noisy (`±28`) | 24.26 dB | 28.51 dB | +4.25 dB | 0.4779 | 0.7445 | +0.2666 | `noise_reduction(gauss)` | ![Noisy](images/auto_noisy.png) |
 | Noisy+Dark (`±35, -65`) | 14.18 dB | 14.93 dB | +0.75 dB | 0.2370 | 0.5371 | +0.3002 | `noise_reduction(gauss)` → `brightness` (`fused_reg`) | ![Noisy+Dark](images/auto_noisy_dark.png) |
 
-*Note on `LowContrast (45%)`:* Synthetic contrast compression shifted the image mean from `81.39` to `146.55`. Because `--auto` does not know the original un-degraded mean and stretches contrast around `128`, PSNR drops slightly (`-0.55 dB`) and SSIM drops (`-0.0789`) even though the low-contrast detector behaves as designed.
+*Note on `LowContrast (45%)`:* Switching from a hardcoded `128` contrast pivot to a **mean-preserving contrast pivot** (`b_pivot = round((128 - pivot) * (c - 100) / 100)`) flipped PSNR from **`9.90 dB (-0.55 dB)` to `11.49 dB (+1.04 dB)`** (**+1.59 dB gain**) and lifted SSIM from **`0.4762` to `0.5014`**, with zero extra memory passes. Because the original clean photo was dark (`mean = 81.39`) while synthetic degradation shifted the mean to `146.55`, SSIM still trails the un-degraded input slightly (`-0.0537`), though every single degraded test case now gains PSNR after `--auto`.
 
 ---
 
