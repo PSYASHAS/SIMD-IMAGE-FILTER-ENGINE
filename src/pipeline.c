@@ -273,16 +273,43 @@ typedef struct {
     int h;
     int use_simd;
     int has_lut;
+    int use_pw_simd;
+    int pw_count;
+    PipelineStage pw_stages[PIPELINE_MAX_STAGES];
     uint8_t lut[256];
 } FusedRollingCtx;
+
+static void apply_pw_row_in_place(const FusedRollingCtx *c, uint8_t *out) {
+    if (c->use_pw_simd) {
+        /* Execute pointwise stages on the hot L1 row via dispatched SIMD/AVX2
+         * kernels (32 px/iter brightness, 16 px/iter contrast) instead of
+         * serial scalar byte-by-byte LUT lookups. */
+        for (int i = 0; i < c->pw_count; i++) {
+            const PipelineStage *st = &c->pw_stages[i];
+            if (st->filter == FILTER_INVERT) {
+                g_filter_dispatch.invert(out, out, c->w, 1, 0, 1);
+            } else {
+                g_filter_dispatch.brightness_contrast(out, out, c->w, 1, 0, 1,
+                                                      st->brightness, st->contrast_pct);
+            }
+        }
+    } else {
+        apply_lut_span(out, c->w, c->lut);
+    }
+}
 
 static void eval_gauss_pw_row(const FusedRollingCtx *c, int row, uint8_t *out) {
     size_t stride = (size_t)c->w;
     if (c->w < 3 || c->h < 3 || row == 0 || row == c->h - 1) {
         const uint8_t *sr = c->src + (size_t)row * stride;
         if (c->has_lut) {
-            for (int x = 0; x < c->w; x++) {
-                out[x] = c->lut[sr[x]];
+            if (c->use_pw_simd) {
+                memcpy(out, sr, stride);
+                apply_pw_row_in_place(c, out);
+            } else {
+                for (int x = 0; x < c->w; x++) {
+                    out[x] = c->lut[sr[x]];
+                }
             }
         } else {
             memcpy(out, sr, stride);
@@ -296,7 +323,7 @@ static void eval_gauss_pw_row(const FusedRollingCtx *c, int row, uint8_t *out) {
     if (c->use_simd) gaussian_row_simd(r0, r1, r2, out, c->w);
     else             gaussian_row_scalar(r0, r1, r2, out, c->w);
     if (c->has_lut) {
-        apply_lut_span(out, c->w, c->lut);
+        apply_pw_row_in_place(c, out);
     }
 }
 
@@ -645,8 +672,23 @@ int pipeline_execute_mode(const FilterPipeline *p,
             rctx.h = h;
             rctx.use_simd = use_simd;
             rctx.has_lut = (op->s_end_incl > op->s_start + 1);
+            rctx.pw_count = 0;
+            rctx.use_pw_simd = 0;
             if (rctx.has_lut) {
-                build_composed_lut(p->stages, op->s_start + 1, op->s_end_incl - 1, rctx.lut);
+                int s0 = op->s_start + 1;
+                int s1 = op->s_end_incl - 1;
+                int cnt = s1 - s0 + 1;
+                if (use_simd && cnt <= 3) {
+                    /* Keep LUT for tiny chains only when >3 stages; for 1..3 stages
+                     * SIMD/AVX2 row execution beats serial scalar LUT gather. */
+                    rctx.use_pw_simd = 1;
+                    rctx.pw_count = cnt;
+                    for (int k = 0; k < cnt; k++) {
+                        rctx.pw_stages[k] = p->stages[s0 + k];
+                    }
+                } else {
+                    build_composed_lut(p->stages, s0, s1, rctx.lut);
+                }
             }
             mt_parallel_for_rows(w, h, nthreads, fused_rolling_band_worker, &rctx);
         }

@@ -546,10 +546,6 @@ sharpen_row_simd:
     mov     [rcx + r9 - 1], al
 
     pxor    xmm5, xmm5
-    mov     eax, 5
-    movd    xmm4, eax
-    punpcklwd xmm4, xmm4
-    pshufd  xmm4, xmm4, 0x00        ; 8 x 5
 
     mov     r10, 1
     lea     r11, [r9 - 14]
@@ -564,7 +560,9 @@ sharpen_row_simd:
     psrldq    xmm1, 1
     movdqa    xmm0, xmm1
     punpcklbw xmm0, xmm5            ; p11
-    pmullw    xmm0, xmm4            ; 5 * p11
+    movdqa    xmm3, xmm0
+    psllw     xmm3, 2               ; 4 * p11
+    paddw     xmm0, xmm3            ; 5 * p11 (no pmullw latency!)
     psrldq    xmm1, 1
     punpcklbw xmm1, xmm5            ; p12
 
